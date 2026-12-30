@@ -75,7 +75,6 @@ module Doom
         mo.sprite = Info::SPRNAMES[st[0]]
         mo.frame = st[1]
         act = Info::ACTIONS[st[3]]
-        Enemy.dbg_log("set_mobj_state mo=#{mo.object_id} type=#{mo.type} old=#{old_state} new=#{state} tics=#{mo.tics} act=#{act} movedir=#{mo.movedir} movecount=#{mo.movecount} target=#{mo.target&.object_id} x=#{mo.x} y=#{mo.y} tic=#{game.leveltime} rng=#{Doom::Rng.index}") if Enemy.dbg_trace? && (mo.type == 11 || mo.type == 1) && game.leveltime >= 40
         if act && !act.empty?
           Enemy.call_action(act, mo, world, game)
           return false unless mo.alive
@@ -100,7 +99,6 @@ module Doom
       end
       if mo.tics != -1
         mo.tics -= 1
-        Enemy.dbg_log("mobj_thinker mo=#{mo.object_id} type=#{mo.type} istate=#{mo.istate} tics=#{mo.tics} next=#{Info::STATES[mo.istate][4]} movedir=#{mo.movedir} movecount=#{mo.movecount} target=#{mo.target&.object_id} tic=#{game.leveltime}") if Enemy.dbg_trace?
         if !mo.tics.positive?
           set_mobj_state(mo, Info::STATES[mo.istate][4], world, game)
         end

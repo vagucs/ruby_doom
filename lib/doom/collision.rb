@@ -1013,13 +1013,6 @@ module Doom
       s2 = (t2.subsector || world.point_in_subsector(t2.x, t2.y)).sector
       nsec = world.sectors.length
       rej = world.rejectmatrix
-      if Enemy.dbg_trace? && Enemy.dbg_tic == 81 && (t1.type == 1 || t1.type == 11)
-         pnum_dbg = s1.i_sector * nsec + s2.i_sector
-         bytenum_dbg = pnum_dbg >> 3
-         bitnum_dbg = 1 << (pnum_dbg & 7)
-         byte_dbg = bytenum_dbg < rej.bytesize ? rej.getbyte(bytenum_dbg) : -1
-         $stderr.puts "SIGHT mo=#{t1.object_id} type=#{t1.type} x=#{t1.x} y=#{t1.y} z=#{t1.z} h=#{t1.height} sub=#{!t1.subsector.nil?} | s1=#{s1.i_sector} s2=#{s2.i_sector} nsec=#{nsec} rejlen=#{rej.bytesize} pnum=#{pnum_dbg} bytenum=#{bytenum_dbg} bitnum=#{bitnum_dbg} byte=#{byte_dbg} reject=#{bytenum_dbg < rej.bytesize && (byte_dbg & bitnum_dbg) != 0} numnodes=#{world.numnodes}"
-      end
       if nsec.positive? && rej && !rej.empty?
         pnum = s1.i_sector * nsec + s2.i_sector
         bytenum = pnum >> 3
@@ -1041,9 +1034,6 @@ module Doom
       }
       world.validcount += 1
       res = world.numnodes.zero? ? cross_sight_subsector(world, 0, st) : cross_sight_bsp(world, world.numnodes - 1, st)
-      if Enemy.dbg_trace? && Enemy.dbg_tic == 81 && (t1.type == 1 || t1.type == 11)
-         $stderr.puts "SIGHTRES mo=#{t1.object_id} type=#{t1.type} top=#{st[:top]} bottom=#{st[:bottom]} z=#{st[:z]} dx=#{st[:dx]} dy=#{st[:dy]} -> #{res}"
-      end
       res
     end
 

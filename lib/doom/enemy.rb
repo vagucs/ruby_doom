@@ -167,42 +167,9 @@ module Doom
       Rng.p_random
     end
 
-    # Instrumentação de debug: loga draws de RNG por mobj no tic 47.
-    @@dbg_trace = false
-    @@dbg_tic = nil
-    @@dbg_mo = nil
-
-    def self.dbg_trace=(v)
-      @@dbg_trace = v
-    end
-
-    def self.dbg_tic=(v)
-      @@dbg_tic = v
-    end
-
-    def self.dbg_mo=(mo)
-      @@dbg_mo = mo
-    end
-
-    def self.dbg_trace?
-      @@dbg_trace
-    end
-
-    def self.dbg_tic
-      @@dbg_tic
-    end
-
-    def self.dbg_log(msg)
-      return unless @@dbg_trace
-
-      $stderr.puts(msg)
-    end
-
     def tick_enemies(world, game, missiles_only = nil)
       player = game.player
       return if player.nil? || player.mo.nil?
-
-      dbg_log("tick_enemies START missiles_only=#{missiles_only} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
 
       i = 0
       while i < world.mobjs.length
@@ -217,9 +184,7 @@ module Doom
             next
          end
          nxt = i + 1 < world.mobjs.length ? world.mobjs[i + 1] : nil
-         r0 = Rng.index
          Thinker.mobj_thinker(world, mo, game)
-         dbg_log("mobj #{i} type=#{mo.type} istate=#{mo.istate} tics=#{mo.tics} draws=#{Rng.index - r0} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
          if nxt.nil?
             i += 1
             next
@@ -233,8 +198,6 @@ module Doom
          end
          i = found >= 0 ? found : i + 1
       end
-
-      dbg_log("tick_enemies END missiles_only=#{missiles_only} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
     end
 
     def info_of(mo)
@@ -306,13 +269,10 @@ module Doom
         mo.target = targ
         see = (mo.flags & Defs::MF_AMBUSH) != 0 ? Collision.check_sight(world, mo, targ) : true
       end
-      Enemy.dbg_log("look mo=#{mo.object_id} type=#{mo.type} tic=#{game.leveltime} targ=#{targ&.object_id} ambush=#{(mo.flags & Defs::MF_AMBUSH) != 0} see=#{see} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       return unless see || look_for_players(world, mo, player_mo, false, game.leveltime)
 
       # Vanilla A_Look does not clear movedir/movecount (PHP/Harbour same).
-      Enemy.dbg_log("look mo=#{mo.object_id} play_see_sound tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       play_see_sound(mo, game)
-      Enemy.dbg_log("look mo=#{mo.object_id} set_mobj_state(#{info_of(mo)[Info::MI_SEESTATE]}) tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       Thinker.set_mobj_state(mo, info_of(mo)[Info::MI_SEESTATE], world, game)
     end
 
@@ -335,7 +295,6 @@ module Doom
     end
 
     def look_for_players(world, mo, player_mo, allaround, tic = nil)
-      Enemy.dbg_log("look_for_players mo=#{mo.object_id} enter player_nil=#{player_mo.nil?} tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
       return false if player_mo.nil?
 
       count = 0
@@ -343,7 +302,6 @@ module Doom
       loop do
         unless mo.lastlook.zero?
           mo.lastlook = (mo.lastlook + 1) & 3
-          Enemy.dbg_log("look_for_players mo=#{mo.object_id} lastlook!=0 tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
           next
         end
         return false if count == 2 || mo.lastlook == stop
@@ -351,12 +309,10 @@ module Doom
         count += 1
         if player_mo.health <= 0 || (player_mo.flags & Defs::MF_SHOOTABLE).zero?
           mo.lastlook = (mo.lastlook + 1) & 3
-          Enemy.dbg_log("look_for_players mo=#{mo.object_id} player_not_shootable tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
           next
         end
         unless Collision.check_sight(world, mo, player_mo)
           mo.lastlook = (mo.lastlook + 1) & 3
-          Enemy.dbg_log("look_for_players mo=#{mo.object_id} check_sight=false tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
           next
         end
         unless allaround
@@ -366,20 +322,17 @@ module Doom
             dist = Collision.approx_distance(player_mo.x - mo.x, player_mo.y - mo.y)
             if dist > Defs::MELEERANGE
               mo.lastlook = (mo.lastlook + 1) & 3
-              Enemy.dbg_log("look_for_players mo=#{mo.object_id} dist>MELEERANGE tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
               next
             end
           end
         end
         mo.target = player_mo
-        Enemy.dbg_log("look_for_players mo=#{mo.object_id} FOUND tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
         return true
       end
     end
 
     def chase(world, mo, player_mo, game)
       info = info_of(mo)
-      Enemy.dbg_log("chase mo=#{mo.object_id} type=#{mo.type} tic=#{game.leveltime} reactiontime=#{mo.reactiontime} target=#{mo.target&.object_id} movecount=#{mo.movecount} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       mo.reactiontime -= 1 if mo.reactiontime != 0
       if mo.threshold != 0
         target = mo.target
@@ -399,7 +352,6 @@ module Doom
       end
       if (mo.flags & Defs::MF_JUSTATTACKED) != 0
         mo.flags &= ~Defs::MF_JUSTATTACKED
-        Enemy.dbg_log("chase mo=#{mo.object_id} JUSTATTACKED new_chase_dir tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
         new_chase_dir(world, mo, game) if game.skill != Defs::SK_NIGHTMARE && !game.fastparm
         return
       end
@@ -423,11 +375,9 @@ module Doom
       mo.movecount -= 1
       moved = nil
       if mo.movecount.negative?
-        Enemy.dbg_log("chase mo=#{mo.object_id} movecount=#{mo.movecount} moved=skipped tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
         new_chase_dir(world, mo, game)
       else
         moved = move(world, mo, info[Info::MI_SPEED], game)
-        Enemy.dbg_log("chase mo=#{mo.object_id} movecount=#{mo.movecount} moved=#{moved} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
         new_chase_dir(world, mo, game) unless moved
       end
       game.start_sound(info[Info::MI_ACTIVESOUND]) if !info[Info::MI_ACTIVESOUND].empty? && p_random < 3
@@ -506,7 +456,6 @@ module Doom
         mo.movedir = DI_NODIR
         good = false
         hits.reverse_each do |ln|
-          Enemy.dbg_log("move mo=#{mo.object_id} spechit special=#{ln.special} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
           good = true if game && game.use_special(ln, mo, 0)
         end
         return good
@@ -518,7 +467,6 @@ module Doom
 
     def new_chase_dir(world, mo, game)
       target = mo.target
-      Enemy.dbg_log("new_chase_dir mo=#{mo.object_id} enter target_nil=#{target.nil?} movedir=#{mo.movedir} x=#{mo.x} y=#{mo.y} z=#{mo.z} floorz=#{mo.floorz} flags=#{mo.flags} tgt_x=#{target&.x} tgt_y=#{target&.y} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       return if target.nil?
 
       old = mo.movedir
@@ -1095,7 +1043,6 @@ module Doom
 
     def call_action(name, mo, world, game)
       pl = game&.player&.mo
-      dbg_log("call_action mo=#{mo.object_id} type=#{mo.type} name=#{name} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       case name
       when 'Look'
         look(world, mo, pl, game)

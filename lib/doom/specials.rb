@@ -34,8 +34,6 @@ module Doom
       120, 163, 236, 249
     ].freeze
 
-    @@dbg_tic = nil
-
     module_function
 
     def reset
@@ -48,19 +46,7 @@ module Doom
 
     def p_random
       @index = ((@index || 0) + 1) & 255
-      if @@dbg_tic
-         caller_line = caller(2, 1)&.first
-         $stderr.puts "RNG tic=#{@@dbg_tic} idx=#{@index} from=#{caller_line}"
-      end
       RNDTABLE[@index]
-    end
-
-    def self.dbg_tic=(v)
-      @@dbg_tic = v
-    end
-
-    def self.dbg_tic
-      @@dbg_tic
     end
   end
 
