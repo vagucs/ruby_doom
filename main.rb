@@ -53,6 +53,49 @@ module Doom
     raise "negativo #{Compat.fixed_mul(-65536, 2)}" unless Compat.fixed_mul(-65536, 2) == -2
   end
 
+  # Int(x/65536) truncando em direcao a zero (nao e o / do Ruby, que arredonda
+  # para baixo), igual a Game._map_unit do python_doom.
+  def map_unit(v)
+    v = v.to_i
+    v.negative? ? -((-v) / 65536) : v / 65536
+  end
+
+  # Log de sincronizacao: mesmos campos do python_doom/oracle/<demo>.log, para
+  # comparacao offline com os demais ports.
+  def sync_log_open(path)
+    return if path.nil? || path.empty?
+
+    dir = File.dirname(path)
+    Dir.mkdir(dir) unless Dir.exist?(dir)
+    File.open(path, 'w').close
+    @sync_log_path = path
+  end
+
+  def sync_log_line(leveltime, player, world)
+    return if @sync_log_path.nil?
+
+    mo = player&.mo
+    return if mo.nil? || world.nil?
+
+    n = 0
+    sx = 0
+    world.mobjs.each do |m|
+      next if ((m.flags & Defs::MF_COUNTKILL).zero? || m.health <= 0)
+
+      n += 1
+      sx += map_unit(m.x)
+    end
+    line = format(
+      "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+      leveltime, player.health, (player.armorpoints || 0),
+      map_unit(mo.x), map_unit(mo.y), map_unit(mo.z), map_unit(mo.floorz),
+      mo.momx, mo.momy, mo.angle,
+      n, sx, Rng.index,
+      player.readyweapon, player.ammo[Defs::AM_MISL]
+    )
+    File.open(@sync_log_path, 'a') { |fh| fh.write(line) }
+  end
+
   def find_iwad(explicit)
     if explicit
       return explicit if File.file?(explicit)
@@ -77,7 +120,8 @@ module Doom
     opt = {
       iwad: nil, warp: false, episode: 1, mapn: 1, skill: nil, fast: false, respawn: false,
       nomonsters: false, pwads: [], deh: [], nodeh: false, nocheats: false,
-      record: nil, playdemo: nil, timedemo: nil, fps: false
+      record: nil, playdemo: nil, timedemo: nil, fps: false, synclog: nil, nosound: false,
+      nographics: false
     }
     i = 0
     while i < argv.length
@@ -121,6 +165,13 @@ module Doom
         opt[:playdemo] = argv[i]
       elsif arg.casecmp('-fps').zero?
         opt[:fps] = true
+      elsif arg.casecmp('-nosound').zero?
+        opt[:nosound] = true
+      elsif arg.casecmp('-nographics').zero?
+        opt[:nographics] = true
+      elsif arg.casecmp('-synclog').zero?
+        i += 1
+        opt[:synclog] = argv[i]
       elsif arg.casecmp('-timedemo').zero?
         i += 1
         opt[:timedemo] = argv[i]
@@ -146,11 +197,16 @@ module Doom
     start = world.player_start
     raise 'sem ponto de partida' unless start
 
-    player = Actors.spawn_player(world, start)
-    kills, items = Things.spawn_map_things(world, skill, play)
     Rng.reset
+    # ≡ game.py:360-366: specials antes das things, e o player nasce DENTRO do
+    # spawn_map_things (na posição da thing type 1), não antes da lista.
+    world.specials = Specials.new(world, res, sound, play)
+    kills, items = Things.spawn_map_things(world, skill, play)
+    player = play.player
+    raise 'sem ponto de partida' if player.nil?
+    # ≡ game.py:364: specials depois das things.
+    world.specials.spawn_specials
     Enemy.reset_brain
-    world.specials = Specials.new(world, res, sound)
     play.episode = episode
     play.mapn = mapn
     play.totalkills = kills
@@ -254,7 +310,7 @@ module Doom
     res.init
     world = World.new
     world.setup_level(wad, res, episode, mapn)
-    world.specials = Specials.new(world, res, sound)
+    world.specials = Specials.new(world, res, sound, play)
     player = Saveg.apply(world, data)
     play.episode = episode
     play.mapn = mapn
@@ -398,11 +454,11 @@ module Doom
       end
       name = "e#{a}m#{b}"
     end
-    unless sound.has_music(name)
+    unless sound&.has_music(name)
       player.set_message('IMPOSSIBLE SELECTION')
       return
     end
-    sound.change_music(name, true)
+    sound&.change_music(name, true)
     player.set_message('Music Change')
     play
   end
@@ -513,6 +569,7 @@ module Doom
     @nomonsters = opt[:nomonsters]
     path = find_iwad(opt[:iwad])
     puts "IWAD: #{path}"
+    sync_log_open(opt[:synclog])
     wad = Wad.new
     wad.add_file(path)
     opt[:pwads].each do |extra|
@@ -541,10 +598,10 @@ module Doom
     mode = :title
     fb = title_fb
     video = Video.new
-    video.init
+    video.init(nographics: opt[:nographics])
     video.set_palette(pal)
-    sound = Sound.new
-    sound.init(wad, video)
+    sound = opt[:nosound] ? nil : Sound.new
+    sound&.init(wad, video)
     session = MenuGame.new
     session.sound = sound
     session.iwad_path = path
@@ -604,7 +661,7 @@ module Doom
       menu.clear
       demo_sequence = -1
       advancedemo = true
-      sound.play_title
+      sound&.play_title
       video.release_keys
     end
     inter = nil
@@ -702,7 +759,7 @@ module Doom
         page_kind = :title
         mode = :title
         session.in_level = false
-        sound.play_title
+        sound&.play_title
       when 2
         page_tic = 200
         page_kind = :credit
@@ -713,7 +770,7 @@ module Doom
         page_kind = :title
         mode = :title
         session.in_level = false
-        sound.play_title if commercial
+        sound&.play_title if commercial
       else
         name = { 1 => 'demo1', 3 => 'demo2', 5 => 'demo3' }[demo_sequence]
         raw = Demo.load_bytes(wad, name)
@@ -746,7 +803,7 @@ module Doom
     elsif opt[:warp]
       start_level.call(skill0, opt[:episode], opt[:mapn])
     else
-      sound.play_title
+      sound&.play_title
     end
     clock = video.ticks
     menu_clock = clock
@@ -785,7 +842,7 @@ module Doom
           end
           if changed
             session.apply_view_size
-            sound.play('stnmov')
+            sound&.play('stnmov')
             if mode == :level && world && player && renderer
               fb = draw_level(world, player, renderer, status, session.show_messages, automap, play)
             end
@@ -849,20 +906,39 @@ module Doom
           world.leveltime = leveltime
           Actors.think(world, player, leveltime, play)
           if player.playerstate == Defs::PST_REBORN
+            # ≡ python_doom: o buffer do demo acabou, check_demo_status encerra a
+            # execucao em vez de recarregar a fase com o jogador sob controle.
             puts 'renascendo'
+            if demo_playback
+              if timingdemo
+                real = [1, ((video.ticks - timedemo_start) * Defs::TICRATE) / 1000].max
+                puts "timed #{gametic} gametics in #{real} realtics"
+              end
+              if singledemo
+                running = false
+              else
+                advancedemo = true
+                mode = :title
+                session.in_level = false
+              end
+              break
+            end
             start_level.call(play.skill, play.episode, play.mapn)
             break
           end
-          Enemy.tick(world, play)
+          Enemy.tick_enemies(world, play, false)
+          world.specials&.tick_lights_early
+          Enemy.tick_enemies(world, play, true)
           world.specials&.tick
           automap.ticker(play)
           status&.ticker(player)
           if world.specials&.exit_requested
             puts world.specials.secret_exit ? 'saida secreta' : 'fase concluida'
-            sound.play('swtchx')
+            sound&.play('swtchx')
             finish_level.call
             break
           end
+          sync_log_line(leveltime, player, world) if demo_playback
           leveltime += 1
           clock += TIC_MS
           steps += 1
@@ -917,7 +993,7 @@ module Doom
         end
         clock = now if steps == 6 && now - clock > TIC_MS * 2
       end
-      unless wipe.active
+      unless wipe.active || opt[:nographics]
         fresh = nil
         if mode == :level && steps.positive? && world && player && renderer
           fresh = draw_level(world, player, renderer, status, session.show_messages, automap, play)
@@ -949,8 +1025,10 @@ module Doom
         draw_pause(shown, wad, renderer) if paused && mode == :level && renderer
         menu.draw(shown)
       end
-      index = mode == :level && status && player ? status.palette_index(player) : 0
-      video.set_palette(pal.byteslice(index * 768, 768))
+      unless opt[:nographics]
+        index = mode == :level && status && player ? status.palette_index(player) : 0
+        video.set_palette(pal.byteslice(index * 768, 768))
+      end
       if fps_on
         fps_stamp = video.ticks if fps_stamp.zero?
         fps_frames += 1
@@ -966,9 +1044,9 @@ module Doom
           draw_fps(shown, wad, "#{fps_value} FPS", fps_font)
         end
       end
-      video.present(shown)
-      sound.update
-      video.delay(steps.positive? ? 1 : 16)
+      video.present(shown) unless opt[:nographics]
+      sound&.update
+      video.delay(steps.positive? ? 1 : 16) unless opt[:nographics]
     end
   ensure
     if demo_recording && demo_rec && opt && opt[:record]

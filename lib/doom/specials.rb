@@ -34,15 +34,33 @@ module Doom
       120, 163, 236, 249
     ].freeze
 
+    @@dbg_tic = nil
+
     module_function
 
     def reset
       @index = 0
     end
 
+    def index
+      @index || 0
+    end
+
     def p_random
       @index = ((@index || 0) + 1) & 255
+      if @@dbg_tic
+         caller_line = caller(2, 1)&.first
+         $stderr.puts "RNG tic=#{@@dbg_tic} idx=#{@index} from=#{caller_line}"
+      end
       RNDTABLE[@index]
+    end
+
+    def self.dbg_tic=(v)
+      @@dbg_tic = v
+    end
+
+    def self.dbg_tic
+      @@dbg_tic
     end
   end
 
@@ -67,9 +85,9 @@ module Doom
   end
 
   class Plat
-    attr_accessor :sector, :type, :status, :speed, :low, :high, :wait, :count, :dead
+    attr_accessor :sector, :type, :status, :speed, :low, :high, :wait, :count, :crush, :dead
 
-    def initialize(sector:, type:, status:, speed:, low:, high:, wait:, count: 0)
+    def initialize(sector:, type:, status:, speed:, low:, high:, wait:, count: 0, crush: false)
       @sector = sector
       @type = type
       @status = status
@@ -78,6 +96,7 @@ module Doom
       @high = high
       @wait = wait
       @count = count
+      @crush = crush
       @dead = false
     end
   end
@@ -158,11 +177,13 @@ module Doom
     ].freeze
 
     attr_accessor :exit_requested, :secret_exit, :thinkers, :buttons, :lights
+    attr_reader :game
 
-    def initialize(world, res, sound = Quiet.new)
+    def initialize(world, res, sound = Quiet.new, game = nil)
       @world = world
       @res = res
-      @sound = sound
+      @sound = sound || Quiet.new
+      @game = game
       @thinkers = []
       @lights = []
       @scroll_lines = []
@@ -177,9 +198,11 @@ module Doom
 
         @switch_map[ia] = ib
         @switch_map[ib] = ia
-      end
-      spawn_specials
-    end
+       end
+       # ≡ specials.py:337-338: spawn_specials roda DEPOIS do spawn_map_things
+       # (ordem vanilla/Harbour/PHP), para o P_Random dos monstros não ser
+       # deslocado pela init das luzes. Quem chama é o load_level.
+     end
 
     def spawn_specials
       @world.sectors.each do |sector|
@@ -202,8 +225,11 @@ module Doom
       @world.lines.each { |ln| @scroll_lines << ln if ln.special == 48 }
     end
 
-    def tick
+    def tick_lights_early
       tick_lights
+    end
+
+    def tick
       @scroll_lines.each do |ln|
         side = ln.sides[0]
         side.textureoffset += Defs::FRACUNIT if side
@@ -258,7 +284,7 @@ module Doom
       else
         sector.ceilingheight = next_h
       end
-      nofit = Collision.change_sector(@world, sector, crush)
+      nofit = Collision.change_sector(@world, sector, crush, @game)
       if nofit
         unless crush && !past
           if floor_or_ceiling.zero?
@@ -266,7 +292,7 @@ module Doom
           else
             sector.ceilingheight = last
           end
-          Collision.change_sector(@world, sector, crush)
+          Collision.change_sector(@world, sector, crush, @game)
         end
         return past ? Defs::RESULT_PASTDEST : Defs::RESULT_CRUSHED
       end
@@ -297,6 +323,13 @@ module Doom
     def highest_floor(sector)
       h = -500 * Defs::FRACUNIT
       surrounding(sector).each { |other| h = other.floorheight if other.floorheight > h }
+      h
+    end
+
+    # ≡ specials.py:187-192: turboLower — maior piso ao redor, +8*FRACUNIT se ainda nao chegou.
+    def turbo_lower_dest(sector)
+      h = highest_floor(sector)
+      h += 8 * Defs::FRACUNIT if h != sector.floorheight
       h
     end
 
@@ -353,14 +386,33 @@ module Doom
         if [Defs::VLD_NORMAL, Defs::VLD_BLAZERAISE, Defs::VLD_CLOSE].include?(door.type)
           door.direction = -1
           @sound.play(door.type == Defs::VLD_BLAZERAISE ? 'bdcls' : 'dorcls')
-        elsif [Defs::VLD_CLOSE30, Defs::VLD_RAISEIN5].include?(door.type)
+        elsif door.type == Defs::VLD_CLOSE30
           door.direction = 1
           @sound.play('doropn')
         end
         return
       end
+      # ≡ specials.py:421-427: direction==2 (VLD_RAISEIN5) espera 5 tics e vira NORMAL.
+      if door.direction == 2
+        door.topcountdown -= 1
+        if door.topcountdown.zero? && door.type == Defs::VLD_RAISEIN5
+          door.direction = 1
+          door.type = Defs::VLD_NORMAL
+          @sound.play('doropn')
+        end
+        return
+      end
       dest = door.direction == 1 ? door.topheight : door.sector.floorheight
-      return unless move_plane(door.sector, door.speed, dest, 1, door.direction) == Defs::RESULT_PASTDEST
+      res = move_plane(door.sector, door.speed, dest, 1, door.direction)
+      # ≡ specials.py:430-434: esmagar fechando (sem ser blaze/close) reabre.
+      if door.direction == -1 && res == Defs::RESULT_CRUSHED
+        unless [Defs::VLD_BLAZECLOSE, Defs::VLD_CLOSE].include?(door.type)
+          door.direction = 1
+          @sound.play('doropn')
+        end
+        return
+      end
+      return unless res == Defs::RESULT_PASTDEST
 
       if door.direction == 1
         if [Defs::VLD_NORMAL, Defs::VLD_BLAZERAISE].include?(door.type)
@@ -380,26 +432,42 @@ module Doom
     end
 
     def tick_plat(plat)
+      # ≡ specials.py:454-490 (_tick_plat / T_PlatRaise).
       if plat.status == Defs::PLAT_WAITING
         plat.count -= 1
-        return if plat.count.positive?
+        return unless plat.count.zero?
 
-        plat.status = plat.sector.floorheight <= plat.low ? Defs::PLAT_UP : Defs::PLAT_DOWN
+        plat.status = plat.sector.floorheight == plat.low ? Defs::PLAT_UP : Defs::PLAT_DOWN
         @sound.play('pstart')
         return
       end
       dest = plat.status == Defs::PLAT_UP ? plat.high : plat.low
       direction = plat.status == Defs::PLAT_UP ? 1 : -1
-      return unless move_plane(plat.sector, plat.speed, dest, 0, direction) == Defs::RESULT_PASTDEST
-
-      if plat.status == Defs::PLAT_DOWN || plat.type == Defs::PLAT_PERPETUAL
-        plat.status = Defs::PLAT_WAITING
+      res = move_plane(plat.sector, plat.speed, dest, 0, direction)
+      # ≡ specials.py:468-472: esmagando ao subir (e sem crush) inverte para descer.
+      if plat.status == Defs::PLAT_UP && res == Defs::RESULT_CRUSHED && !plat.crush
         plat.count = plat.wait
-      else
-        plat.sector.specialdata = nil
-        plat.dead = true
+        plat.status = Defs::PLAT_DOWN
+        @sound.play('pstart')
+        return
       end
-      @sound.play('pstop')
+      return unless res == Defs::RESULT_PASTDEST
+
+      if plat.status == Defs::PLAT_UP
+        plat.count = plat.wait
+        plat.status = Defs::PLAT_WAITING
+        @sound.play('pstop')
+        # ≡ specials.py:479-486: DWUS/blazeDWUS/raiseAndChange* removem ao subir.
+        if [Defs::PLAT_DWUS, Defs::PLAT_BLAZEDWUS, Defs::PLAT_RAISEANDCHANGE,
+            Defs::PLAT_RAISETONEARESTANDCHANGE].include?(plat.type)
+          plat.sector.specialdata = nil
+          plat.dead = true
+        end
+      elsif plat.status == Defs::PLAT_DOWN
+        plat.count = plat.wait
+        plat.status = Defs::PLAT_WAITING
+        @sound.play('pstop')
+      end
     end
 
     def tick_floor(floor)
@@ -435,14 +503,9 @@ module Doom
     end
 
     def spawn_door(sector, dtype, reverse = false)
-      if sector.specialdata
-        door = sector.specialdata
-        if door.is_a?(VerticalDoor) && [Defs::VLD_NORMAL, Defs::VLD_BLAZERAISE].include?(dtype)
-          door.direction = door.direction == -1 ? 1 : -1
-          return true
-        end
-        return false
-      end
+      # ≡ specials.py:529-530: setor ocupado -> retorna false (sem inverter no meio do ciclo).
+      return false if sector.specialdata
+
       closing = reverse || [Defs::VLD_CLOSE, Defs::VLD_BLAZECLOSE, Defs::VLD_CLOSE30].include?(dtype)
       door = VerticalDoor.new(
         sector: sector, type: dtype, direction: closing ? -1 : 1,
@@ -489,6 +552,10 @@ module Doom
     def vertical_door(line, thing)
       player = thing.player
       spec = line.special
+      # ≡ specials.py:578-579: monstro nao dispara porta trancada.
+      if player.nil? && [26, 27, 28, 32, 33, 34].include?(spec)
+        return
+      end
       if [26, 32].include?(spec) && player && !(player.cards[Defs::IT_BLUECARD] || player.cards[Defs::IT_BLUESKULL])
         player.set_message('Voce precisa da chave azul.')
         @sound.play('oof')
@@ -507,6 +574,19 @@ module Doom
       side = line.sides[1]
       return if side.nil? || side.sector.nil?
 
+      sec = side.sector
+      # Busy door (vanilla): go back up if closing; only players may reverse open→close.
+      if !sec.specialdata.nil? && [1, 26, 27, 28, 117].include?(spec)
+        busy = sec.specialdata
+        if busy.is_a?(VerticalDoor) && busy.direction == -1
+          busy.direction = 1
+        elsif !player.nil? && busy.is_a?(VerticalDoor)
+          busy.direction = -1
+        elsif !player.nil? && busy.is_a?(Plat)
+          busy.wait = -1
+        end
+        return
+      end
       dtype = if [1, 26, 27, 28].include?(spec)
                 Defs::VLD_NORMAL
               elsif [31, 32, 33, 34].include?(spec)
@@ -525,22 +605,23 @@ module Doom
 
     def do_plat_dwus(line, blaze = false)
       ok = false
-      speed = Defs::PLATSPEED * (blaze ? 8 : 1)
+      speed = Defs::PLATSPEED * (blaze ? 8 : 4)
       sectors_from_tag(line.tag).each do |sec|
         next if sec.specialdata
 
+        low = lowest_floor(sec)
+        low = sec.floorheight if low > sec.floorheight
         plat = Plat.new(
           sector: sec, type: blaze ? Defs::PLAT_BLAZEDWUS : Defs::PLAT_DWUS, status: Defs::PLAT_DOWN,
-          speed: speed, low: lowest_floor(sec), high: sec.floorheight, wait: Defs::PLATWAIT * Defs::TICRATE
+          speed: speed, low: low, high: sec.floorheight, wait: Defs::PLATWAIT * Defs::TICRATE
         )
-        plat.low = plat.high - 8 * Defs::FRACUNIT if plat.low == plat.high
         sec.specialdata = plat
         @thinkers << plat
         @sound.play('pstart')
         ok = true
-      end
-      ok
-    end
+       end
+       ok
+     end
 
     def tag_line(tag)
       line = Line.new
@@ -707,16 +788,20 @@ module Doom
 
     def do_plat_raise(line, amount = 0)
       ok = false
+      # ≡ specials.py:803-806: o vanilla copia o floorpic do lado de TRAS (sidenum[1]).
       pic = nil
-      front = line.sides[0]
-      pic = front.sector.floorpic if front&.sector
+      back = line.sides[1]
+      pic = back.sector.floorpic if back&.sector
       sectors_from_tag(line.tag).each do |sec|
         next if sec.specialdata
 
         high = amount.zero? ? next_highest_floor(sec, sec.floorheight) : sec.floorheight + amount
         sec.floorpic = pic unless pic.nil?
+        # ≡ specials.py:813-815: raiseToNearestAndChange limpa slime/etc. enquanto sobe.
+        sec.special = 0 if amount.zero?
         plat = Plat.new(
-          sector: sec, type: Defs::PLAT_DWUS, status: Defs::PLAT_UP, speed: Defs::PLATSPEED / 2,
+          sector: sec, type: amount.zero? ? Defs::PLAT_RAISETONEARESTANDCHANGE : Defs::PLAT_RAISEANDCHANGE,
+          status: Defs::PLAT_UP, speed: Defs::PLATSPEED / 2,
           low: sec.floorheight, high: high, wait: 0
         )
         sec.specialdata = plat
@@ -851,7 +936,7 @@ module Doom
 
       sector.special = 0
       door = VerticalDoor.new(
-        sector: sector, type: Defs::VLD_CLOSE, direction: 0, topheight: sector.ceilingheight,
+        sector: sector, type: Defs::VLD_NORMAL, direction: 0, topheight: sector.ceilingheight,
         speed: Defs::VDOORSPEED, topwait: Defs::VDOORWAIT, topcountdown: 30 * Defs::TICRATE
       )
       sector.specialdata = door
@@ -863,7 +948,7 @@ module Doom
 
       sector.special = 0
       door = VerticalDoor.new(
-        sector: sector, type: Defs::VLD_RAISEIN5, direction: 0,
+        sector: sector, type: Defs::VLD_RAISEIN5, direction: 2,
         topheight: lowest_ceiling(sector) - 4 * Defs::FRACUNIT, speed: Defs::VDOORSPEED,
         topwait: Defs::VDOORWAIT, topcountdown: 5 * 60 * Defs::TICRATE
       )
@@ -942,6 +1027,12 @@ module Doom
     def use_special(line, thing, side)
       return false unless side.zero?
 
+      # Monsters: only non-secret DR doors 1/32/33/34 (vanilla P_UseSpecialLine).
+      # ≡ specials.py:1025-1029
+      if thing.player.nil?
+         return false if (line.flags & Defs::ML_SECRET) != 0
+         return false unless [1, 32, 33, 34].include?(line.special)
+       end
       spec = line.special
       if [1, 26, 27, 28, 31, 32, 33, 34, 117, 118].include?(spec)
         vertical_door(line, thing)
@@ -981,7 +1072,7 @@ module Doom
         122 => -> { do_plat_dwus(line, true) },
         18 => -> { do_floor(line, ->(s) { next_highest_floor(s, s.floorheight) }, 1) },
         23 => -> { do_floor(line, method(:lowest_floor), -1) },
-        71 => -> { do_floor(line, method(:highest_floor), -1) },
+        71 => -> { do_floor(line, method(:turbo_lower_dest), -1, Defs::FLOORSPEED * 4) },
         101 => -> { do_floor(line, method(:raise_floor_dest), 1) },
         102 => -> { do_floor(line, method(:highest_floor), -1) },
         7 => -> { do_stairs(line, 8 * Defs::FRACUNIT, Defs::FLOORSPEED / 4) },
@@ -1004,12 +1095,12 @@ module Doom
         114 => -> { do_door(line, Defs::VLD_BLAZERAISE) },
         115 => -> { do_door(line, Defs::VLD_BLAZEOPEN) },
         116 => -> { do_door(line, Defs::VLD_BLAZECLOSE) },
-        120 => -> { do_plat_dwus(line, true) },
+        # 120 e WR blaze DWUS (so walk); SR blaze e 123. ≡ python_doom/doom/specials.py:1080-1081
         123 => -> { do_plat_dwus(line, true) },
         45 => -> { do_floor(line, method(:highest_floor), -1) },
         60 => -> { do_floor(line, method(:lowest_floor), -1) },
         64 => -> { do_floor(line, method(:raise_floor_dest), 1) },
-        70 => -> { do_floor(line, method(:highest_floor), -1, Defs::FLOORSPEED * 4) },
+        70 => -> { do_floor(line, method(:turbo_lower_dest), -1, Defs::FLOORSPEED * 4) },
         43 => -> { do_crusher(line, Defs::CEIL_LOWERTOFLOOR) },
         65 => -> { do_floor(line, method(:raise_floor_crush_dest), 1, nil, true) },
         66 => -> { do_plat_raise(line, 24 * Defs::FRACUNIT) },
@@ -1044,7 +1135,7 @@ module Doom
         25 => -> { do_crusher(line, Defs::CEIL_CRUSHANDRAISE) },
         30 => -> { raise_to_texture(line) },
         35 => -> { light_turn_on(line, 35) },
-        36 => -> { do_floor(line, method(:highest_floor), -1, Defs::FLOORSPEED * 4) },
+        36 => -> { do_floor(line, method(:turbo_lower_dest), -1, Defs::FLOORSPEED * 4) },
         37 => -> { lower_and_change(line) },
         38 => -> { do_floor(line, method(:lowest_floor), -1) },
         39 => -> { teleport(line, side, thing) || true },
@@ -1092,7 +1183,7 @@ module Doom
         95 => -> { do_plat_raise(line, 0) },
         96 => -> { raise_to_texture(line) },
         97 => -> { teleport(line, side, thing) },
-        98 => -> { do_floor(line, method(:highest_floor), -1, Defs::FLOORSPEED * 4) },
+        98 => -> { do_floor(line, method(:turbo_lower_dest), -1, Defs::FLOORSPEED * 4) },
         105 => -> { do_door(line, Defs::VLD_BLAZERAISE) },
         106 => -> { do_door(line, Defs::VLD_BLAZEOPEN) },
         107 => -> { do_door(line, Defs::VLD_BLAZECLOSE) },
@@ -1102,21 +1193,29 @@ module Doom
         129 => -> { do_floor(line, ->(s) { next_highest_floor(s, s.floorheight) }, 1, Defs::FLOORSPEED * 4) }
       }
       if once.key?(spec)
-        once[spec].call
-        return :clear
+         once[spec].call
+         return :clear
       end
       if again.key?(spec)
-        again[spec].call
-        return :keep
+         again[spec].call
+         return :keep
       end
       nil
     end
 
     def cross_special(line, side, thing)
+      # ≡ specials.py:1131-1143: monstro ignora projeteis e so alguns specials disparam.
+      if thing.player.nil?
+         if [Info::MT_ROCKET, Info::MT_PLASMA, Info::MT_BFG, Info::MT_TROOPSHOT,
+             Info::MT_HEADSHOT, Info::MT_BRUISERSHOT].include?(thing.type)
+           return
+         end
+         return unless [39, 97, 125, 126, 4, 10, 88].include?(line.special)
+      end
       spec = line.special
       if spec == 52
-        @exit_requested = true
-        return
+         @exit_requested = true
+         return
       end
       if spec == 124
         @exit_requested = true
@@ -1134,26 +1233,32 @@ module Doom
         next unless sector.tag == line.tag
 
         @world.mobjs.each do |dest|
-          next unless dest.doomednum == 14
+          next unless dest.type == Info::MT_TELEPORTMAN
 
-          dest_sector = @world.point_in_subsector(dest.x, dest.y).sector
-          next unless dest_sector.equal?(sector) || dest_sector.i_sector == i
+          dest_sector = dest.subsector || @world.point_in_subsector(dest.x, dest.y)
+          next unless dest_sector.sector.i_sector == i
 
-          thing.momx = thing.momy = thing.momz = 0
-          Collision.unset_thing_position(@world, thing)
-          thing.x = dest.x
-          thing.y = dest.y
-          landed = @world.point_in_subsector(thing.x, thing.y)
-          thing.floorz = landed.sector.floorheight
-          thing.ceilingz = landed.sector.ceilingheight
+          oldx = thing.x
+          oldy = thing.y
+          oldz = thing.z
+          return false unless Collision.teleport_move(@world, thing, dest.x, dest.y, @game)
+
+          # gameversion != exe_final: snap to floor (Doom2 demos).
           thing.z = thing.floorz
-          thing.angle = dest.angle
-          Collision.set_thing_position(@world, thing)
           if thing.player
             thing.player.viewz = thing.z + thing.player.viewheight
+          end
+          Thinker.spawn_mobj(@world, oldx, oldy, oldz, Info::MT_TFOG, @game)
+          @sound.play('telept')
+          fogx = dest.x + 20 * Tables.fine_cos(dest.angle)
+          fogy = dest.y + 20 * Tables.fine_sin(dest.angle)
+          Thinker.spawn_mobj(@world, fogx, fogy, thing.z, Info::MT_TFOG, @game)
+          @sound.play('telept')
+          if thing.player
             thing.reactiontime = 18
           end
-          @sound.play('telept')
+          thing.angle = dest.angle
+          thing.momx = thing.momy = thing.momz = 0
           return true
         end
       end

@@ -27,9 +27,9 @@ module Doom
     attr_accessor :x, :y, :z, :angle, :momx, :momy, :momz, :radius, :height,
                   :floorz, :ceilingz, :flags, :health, :player,
                   :sprite, :frame, :type, :doomednum, :alive,
-                  :tmx, :tmy, :bnext, :bprev, :bindex, :blocklinked, :reactiontime,
+                  :tmx, :tmy, :tmx_test, :tmy_test, :bnext, :bprev, :bindex, :blocklinked, :reactiontime,
                   :lastlook, :target, :movedir, :movecount, :threshold, :tics, :istate,
-                  :damage, :tracer, :spawnpoint, :easy_skip, :info
+                  :damage, :tracer, :spawnpoint, :easy_skip, :info, :subsector
 
     def initialize
       @x = @y = @z = @angle = 0
@@ -48,7 +48,7 @@ module Doom
       @reactiontime = 0
       @lastlook = 0
       @target = nil
-      @movedir = 8
+      @movedir = 0 # DI_EAST; vanilla/Harbour/PHP default (not DI_NODIR)
       @movecount = 0
       @threshold = 0
       @tics = -1
@@ -62,6 +62,9 @@ module Doom
       @bnext = @bprev = nil
       @bindex = -1
       @blocklinked = false
+      @subsector = nil
+      @tmx_test = 0
+      @tmy_test = 0
     end
   end
 
@@ -72,7 +75,8 @@ module Doom
                   :attackdown, :damagecount, :bonuscount, :attacker, :extralight,
                   :fixedcolormap, :refire, :killcount, :armorpoints, :armortype,
                   :cheats, :powers, :itemcount, :message_tics, :psprite_y, :psprite_sy, :psprite_state,
-                  :psprite_tics, :psprite_step, :psprite_body, :psprite_flash, :flash_tics
+                  :psprite_tics, :psprite_step, :psprite_body, :psprite_flash, :flash_tics,
+                  :tmx, :tmy
 
     def initialize
       @mo = nil
@@ -115,6 +119,8 @@ module Doom
       @psprite_body = ''
       @psprite_flash = ''
       @flash_tics = 0
+      @tmx = 0
+      @tmy = 0
     end
 
     def set_message(text)
@@ -147,6 +153,13 @@ module Doom
       player.viewz = mo.z + Defs::VIEWHEIGHT
       mo.type = Info::MT_PLAYER
       mo.doomednum = -1
+      # Must set S_PLAY before mobj_thinker runs: istate 0 is S_NULL and would remove us.
+      state = Info::MOBJINFO[Info::MT_PLAYER][Info::MI_SPAWNSTATE]
+      st = Info::STATES[state]
+      mo.istate = state
+      mo.tics = st[2]
+      mo.sprite = Info::SPRNAMES[st[0]]
+      mo.frame = st[1]
       mo.lastlook = Rng.p_random % 4
       mo.player = player
       world.mobjs << mo
@@ -160,21 +173,64 @@ module Doom
     end
 
     def think(world, player, leveltime, game = nil)
+      mo = player.mo
+      cmd = player.cmd
+      if (mo.flags & Defs::MF_JUSTATTACKED) != 0
+        cmd.angleturn = 0
+        cmd.forwardmove = 0xC800 / 512
+        cmd.sidemove = 0
+        mo.flags &= ~Defs::MF_JUSTATTACKED
+      end
       if player.playerstate == Defs::PST_DEAD
         death_think(world, player, game, leveltime)
         return
       end
 
       Tables.init_tables
-      mo = player.mo
-      cmd = player.cmd
-      mo.angle = Compat.as_u32(mo.angle + (cmd.angleturn << 16))
-      onground = mo.z <= mo.floorz
-      thrust(mo, mo.angle, cmd.forwardmove * 2048) if cmd.forwardmove != 0 && onground
-      thrust(mo, Compat.as_u32(mo.angle - Defs::ANG90), cmd.sidemove * 2048) if cmd.sidemove != 0 && onground
-      xy_movement(world, mo, game)
-      z_movement(mo)
+      # ≡ player.py:414-428: reactiontime consome o tic; XY/Z rodam em
+      # mobj_thinker (tick_enemies), não aqui.
+      if mo.reactiontime != 0
+        mo.reactiontime -= 1
+      else
+        mo.angle = Compat.as_u32(mo.angle + (cmd.angleturn << 16))
+        if mo.z <= mo.floorz
+          thrust(mo, mo.angle, cmd.forwardmove * 2048) if cmd.forwardmove != 0
+          thrust(mo, Compat.as_u32(mo.angle - Defs::ANG90), cmd.sidemove * 2048) if cmd.sidemove != 0
+        end
+        if (cmd.forwardmove != 0 || cmd.sidemove != 0) && mo.istate == Info::S_PLAY
+          Thinker.set_mobj_state(mo, Info::S_PLAY_RUN1, world, game)
+        end
+      end
       calc_height(player, leveltime)
+      special_sector(world, player, game, leveltime)
+      # ≡ player.py:431-465: BT_SPECIAL clears other buttons; then weapon change; then use.
+      if (cmd.buttons & Defs::BT_SPECIAL) != 0
+        cmd.buttons = 0
+      end
+      if (cmd.buttons & Defs::BT_CHANGE) != 0
+        # Fist↔chainsaw and shotgun↔SSG remaps (vanilla / demos). ≡ player.py:436-459
+        neww = (cmd.buttons & Defs::BT_WEAPONMASK) >> Defs::BT_WEAPONSHIFT
+        if neww == Defs::WP_FIST &&
+           player.weaponowned[Defs::WP_CHAINSAW] &&
+           !(player.readyweapon == Defs::WP_CHAINSAW && player.powers[Defs::PW_STRENGTH] != 0)
+          neww = Defs::WP_CHAINSAW
+        end
+        wad = game&.wad
+        commercial = !wad.nil? && wad.check_num_for_name('MAP01') >= 0
+        shareware = !commercial && !wad.nil? && wad.check_num_for_name('E2M1') < 0
+        if commercial &&
+           neww == Defs::WP_SHOTGUN &&
+           player.weaponowned[Defs::WP_SUPERSHOTGUN] &&
+           player.readyweapon != Defs::WP_SUPERSHOTGUN
+          neww = Defs::WP_SUPERSHOTGUN
+        end
+        if player.weaponowned[neww] &&
+           neww != player.readyweapon &&
+           neww >= 0 && neww <= Defs::WP_SUPERSHOTGUN &&
+           ((neww != Defs::WP_PLASMA && neww != Defs::WP_BFG) || !shareware)
+          player.pendingweapon = neww
+        end
+      end
       if (cmd.buttons & Defs::BT_USE) != 0
         unless player.usedown
           Collision.use_lines(world, player)
@@ -182,13 +238,6 @@ module Doom
         end
       else
         player.usedown = false
-      end
-      special_sector(world, player, leveltime)
-      if (cmd.buttons & Defs::BT_CHANGE) != 0
-        neww = (cmd.buttons & Defs::BT_WEAPONMASK) >> Defs::BT_WEAPONSHIFT
-        if neww >= 0 && neww <= Defs::WP_SUPERSHOTGUN && player.weaponowned[neww] && neww != player.readyweapon
-          player.pendingweapon = neww
-        end
       end
       weapon_think(player, game) if game
       tick_powers(player)
@@ -200,20 +249,20 @@ module Doom
       player.viewheight -= Defs::FRACUNIT if player.viewheight > 6 * Defs::FRACUNIT
       player.viewheight = 6 * Defs::FRACUNIT if player.viewheight < 6 * Defs::FRACUNIT
       player.deltaviewheight = 0
-      xy_movement(world, mo, game)
-      z_movement(mo)
+      # XY/Z rodam em mobj_thinker (tick_enemies), não aqui (≡ player.py:380).
       calc_height(player, leveltime)
       if player.attacker && !player.attacker.equal?(mo)
         angle = Collision.angle_to(mo.x, mo.y, player.attacker.x, player.attacker.y)
         delta = Compat.as_u32(angle - mo.angle)
-        ang5 = Defs::ANG90 / 18
-        if delta < Compat.as_u32(ang5) || delta > Compat.as_u32(-ang5)
+        # ≡ player.py:386: ANG90/18 e divisao float; as somas truncam para zero.
+        ang5 = Defs::ANG90 / 18.0
+        if delta < ang5 || delta > Compat.as_u32((-ang5).to_i)
           mo.angle = angle
           player.damagecount -= 1 if player.damagecount != 0
         elsif delta < Compat.as_u32(Defs::ANG180)
-          mo.angle = Compat.as_u32(mo.angle + ang5)
+          mo.angle = Compat.as_u32((mo.angle + ang5).to_i)
         else
-          mo.angle = Compat.as_u32(mo.angle - ang5)
+          mo.angle = Compat.as_u32((mo.angle - ang5).to_i)
         end
       elsif player.damagecount != 0
         player.damagecount -= 1
@@ -282,30 +331,46 @@ module Doom
       true
     end
 
-    def special_sector(world, player, leveltime)
+    def special_sector(world, player, game, leveltime)
       mo = player.mo
-      sector = world.point_in_subsector(mo.x, mo.y).sector
+      return if mo.nil?
+
+      # Harbour: sector := player:mo:subsector:sector (not a fresh point query).
+      sub = mo.subsector || world.point_in_subsector(mo.x, mo.y)
+      sector = sub.sector
       return if mo.z != sector.floorheight || sector.special.zero?
 
       spec = sector.special
       if spec == 9
-        player.secretcount += 1
-        sector.special = 0
-        return
+         player.secretcount += 1
+         sector.special = 0
+         return
       end
-      return unless [5, 7, 4, 16, 11].include?(spec)
-      return unless (leveltime & 0x1F).zero?
+      if spec == 11
+         player.cheats &= ~Defs::CF_GODMODE
+         if (leveltime & 0x1F).zero?
+            game.damage_mobj(mo, nil, 20)
+         end
+         if player.health <= 10 && game.specials
+            game.specials.exit_requested = true
+         end
+         return
+      end
+      return unless [5, 7, 4, 16].include?(spec)
 
-      damage = spec == 7 ? 5 : (spec == 5 ? 10 : 20)
-      player.health -= damage
-      mo.health = player.health
-      world.specials.exit_requested = true if spec == 11 && player.health <= 10 && world.specials
-      return if player.health.positive?
+      # CASE 4/16: ironfeet==0 .OR. P_Random()<5 (P_Random only when suit is on).
+      if [4, 16].include?(spec)
+         if player.powers[Defs::PW_IRONFEET] != 0 && Rng.p_random >= 5
+            return
+         end
+      elsif player.powers[Defs::PW_IRONFEET] != 0
+         return
+      end
 
-      player.health = 0
-      mo.health = 0
-      player.playerstate = Defs::PST_DEAD
-      mo.flags &= ~(Defs::MF_SOLID | Defs::MF_SHOOTABLE)
+      if (leveltime & 0x1F).zero?
+         damage = spec == 7 ? 5 : (spec == 5 ? 10 : 20)
+         game.damage_mobj(mo, nil, damage)
+      end
     end
 
     def trunc2(n)
@@ -398,17 +463,22 @@ module Doom
       end
       angle = ((Defs::FINEANGLES / 20) * leveltime) & Defs::FINEMASK
       bob = Compat.fixed_mul(player.bob / 2, Tables.finesine[angle] || 0)
-      player.viewheight += player.deltaviewheight
-      if player.viewheight > Defs::VIEWHEIGHT
-        player.viewheight = Defs::VIEWHEIGHT
-        player.deltaviewheight = 0
+      # ≡ player.py:304-314: viewheight/bob só andam com o jogador vivo.
+      if player.playerstate == Defs::PST_LIVE
+        player.viewheight += player.deltaviewheight
+        if player.viewheight > Defs::VIEWHEIGHT
+          player.viewheight = Defs::VIEWHEIGHT
+          player.deltaviewheight = 0
+        end
+        if player.viewheight < Defs::VIEWHEIGHT / 2
+          player.viewheight = Defs::VIEWHEIGHT / 2
+          player.deltaviewheight = 1 if player.deltaviewheight <= 0
+        end
+        # ≡ player.py:313-314: FRACUNIT // 4 or 1 (em Python, 0 or 1 == 1).
+        player.deltaviewheight += Defs::FRACUNIT / 4 if player.deltaviewheight != 0
       end
-      if player.viewheight < Defs::VIEWHEIGHT / 2
-        player.viewheight = Defs::VIEWHEIGHT / 2
-        player.deltaviewheight = 1 if player.deltaviewheight <= 0
-      end
-      player.deltaviewheight += Defs::FRACUNIT / 4 if player.deltaviewheight != 0
       player.viewz = mo.z + player.viewheight + bob
+      # ≡ player.py:316: clamp ao teto só quando no chão.
       player.viewz = mo.ceilingz - 4 * Defs::FRACUNIT if player.viewz > mo.ceilingz - 4 * Defs::FRACUNIT
     end
 
@@ -444,18 +514,19 @@ module Doom
       Defs::WP_SUPERSHOTGUN => 'SHT2A0'
     }.freeze
     WEAPON_ATK = {
+      # ≡ player.py:557-623. step[6]: true = A_ReFire; 'checkreload' = A_CheckReload.
       Defs::WP_FIST => [
         ['PUNGB0', 4, false, '', 0, 0],
         ['PUNGC0', 4, true, '', 0, 0],
         ['PUNGD0', 5, false, '', 0, 0],
         ['PUNGC0', 4, false, '', 0, 0],
-        ['PUNGB0', 5, false, '', 0, 0]
+        ['PUNGB0', 5, false, '', 0, 0, true]
       ],
       Defs::WP_PISTOL => [
         ['PISGA0', 4, false, '', 0, 0],
         ['PISGB0', 6, true, 'PISFA0', 7, 1],
         ['PISGC0', 4, false, '', 0, 0],
-        ['PISGB0', 5, false, '', 0, 0]
+        ['PISGB0', 5, false, '', 0, 0, true]
       ],
       Defs::WP_SHOTGUN => [
         ['SHTGA0', 3, false, '', 0, 0],
@@ -466,15 +537,19 @@ module Doom
         ['SHTGC0', 5, false, '', 0, 0],
         ['SHTGB0', 5, false, '', 0, 0],
         ['SHTGA0', 3, false, '', 0, 0],
-        ['SHTGA0', 7, false, '', 0, 0]
+        ['SHTGA0', 7, false, '', 0, 0, true]
       ],
+      # ≡ player.py:583-587: S_CHAIN3 ReFire com tics 0.
       Defs::WP_CHAINGUN => [
         ['CHGGA0', 4, true, 'CHGFA0', 5, 1],
-        ['CHGGB0', 4, true, 'CHGFB0', 5, 2]
+        ['CHGGB0', 4, true, 'CHGFB0', 5, 2],
+        ['CHGGA0', 0, false, '', 0, 0, true]
       ],
+      # ≡ player.py:589-593: S_MISSILE1 flash 3 tics, S_MISSILE3 ReFire 0.
       Defs::WP_MISSILE => [
-        ['MISGB0', 8, false, 'MISFA0', 15, 1],
-        ['MISGB0', 12, true, '', 0, 2]
+        ['MISGB0', 8, false, 'MISFA0', 3, 1],
+        ['MISGB0', 12, true, '', 0, 2],
+        ['MISGA0', 0, false, '', 0, 0, true]
       ],
       Defs::WP_PLASMA => [
         ['PLSGA0', 3, true, 'PLSFA0', 4, 1],
@@ -482,25 +557,26 @@ module Doom
       ],
       Defs::WP_BFG => [
         ['BFGGA0', 20, false, '', 0, 0],
-        ['BFGGB0', 10, false, 'BFGFA0', 17, 1],
+        ['BFGGB0', 10, false, 'BFGFA0', 11, 1],
         ['BFGGB0', 10, true, '', 0, 2],
-        ['BFGGB0', 20, false, '', 0, 0]
+        ['BFGGB0', 20, false, '', 0, 0, true]
       ],
       Defs::WP_CHAINSAW => [
         ['SAWGA0', 4, true, '', 0, 0],
         ['SAWGB0', 4, true, '', 0, 0]
       ],
+      # ≡ player.py:611-622: S_DSGUN4 = A_CheckReload; S_DSGUN9/10 = A_ReFire.
       Defs::WP_SUPERSHOTGUN => [
         ['SHT2A0', 3, false, '', 0, 0],
         ['SHT2A0', 7, true, 'SHT2I0', 9, 1],
         ['SHT2B0', 7, false, '', 0, 0],
-        ['SHT2C0', 7, false, '', 0, 0],
+        ['SHT2C0', 7, false, '', 0, 0, 'checkreload'],
         ['SHT2D0', 7, false, '', 0, 0],
         ['SHT2E0', 7, false, '', 0, 0],
         ['SHT2F0', 7, false, '', 0, 0],
         ['SHT2G0', 6, false, '', 0, 0],
-        ['SHT2H0', 6, false, '', 0, 0],
-        ['SHT2A0', 5, false, '', 0, 0]
+        ['SHT2H0', 6, false, '', 0, 0, true],
+        ['SHT2A0', 5, false, '', 0, 0, true]
       ]
     }.freeze
     WEAPON_READY = {
@@ -520,8 +596,12 @@ module Doom
       WEAPON_PATCH[player.readyweapon] || 'PISGA0'
     end
 
+    # ≡ player.py:878-886: BFG usa cells do deh, SSG gasta 2 cartuchos, o resto 1.
     def ammo_needed(weapon)
-      weapon == Defs::WP_BFG ? Deh.current.bfg_cells_per_shot : 1
+      return Deh.current.bfg_cells_per_shot if weapon == Defs::WP_BFG
+      return 2 if weapon == Defs::WP_SUPERSHOTGUN
+
+      1
     end
 
     def weapon_think(player, game)
@@ -530,22 +610,11 @@ module Doom
         return
       end
       firing = (player.cmd.buttons & Defs::BT_ATTACK) != 0
+      # ≡ player.py:672-674: can_fire e so a comparacao direta; o fallback de arma
+      # fica em _select_fallback, chamado mais abaixo (player.py:699-702).
       ammo_type = WEAPON_AMMO[player.readyweapon]
-      can_fire = true
-      if ammo_type && player.ammo[ammo_type] < ammo_needed(player.readyweapon)
-        can_fire = player.readyweapon == Defs::WP_FIST || player.readyweapon == Defs::WP_CHAINSAW
-        unless can_fire
-          [Defs::WP_PISTOL, Defs::WP_SHOTGUN, Defs::WP_CHAINGUN, Defs::WP_MISSILE, Defs::WP_PLASMA, Defs::WP_BFG, Defs::WP_FIST].each do |w|
-            at = WEAPON_AMMO[w]
-            next unless player.weaponowned[w] && (at.nil? || player.ammo[at] >= ammo_needed(w))
-
-            player.pendingweapon = w
-            break
-          end
-          ammo_type = WEAPON_AMMO[player.readyweapon]
-          can_fire = ammo_type.nil? || player.ammo[ammo_type] >= ammo_needed(player.readyweapon)
-        end
-      end
+      need = ammo_needed(player.readyweapon)
+      can_fire = ammo_type.nil? || player.ammo[ammo_type] >= need
       if player.flash_tics.positive?
         player.flash_tics -= 1
         if player.flash_tics <= 0
@@ -563,12 +632,19 @@ module Doom
         enter_atk_step(player, game, ammo_type, firing, can_fire)
         return
       end
+      # ≡ player.py:693-698: A_Raise ignora pending; so A_WeaponReady inicia o lower.
+      if player.psprite_state == 'up'
+        raise_weapon(player, game)
+        return
+      end
       if player.pendingweapon != Defs::WP_NOCHANGE || player.psprite_state == 'down'
         lower_weapon(player, game)
         return
       end
-      if player.psprite_state == 'up'
-        raise_weapon(player, game)
+      # ≡ player.py:699-702: sem muniacao, troca para a arma de reserva e abaixa.
+      if firing && !can_fire
+        select_fallback(player, game)
+        lower_weapon(player, game)
         return
       end
       if firing && can_fire
@@ -576,7 +652,7 @@ module Doom
         if ready_gate
           player.psprite_state = 'atk'
           player.psprite_step = 0
-          player.psprite_sy = WEAPONTOP
+          # ≡ player.py:708-709: P_FireWeapon mantem psp->sy (com bob); nao snapa.
           player.attackdown = true
           enter_atk_step(player, game, ammo_type, firing, can_fire)
           return
@@ -584,13 +660,54 @@ module Doom
       end
       unless player.psprite_state == 'ready'
         start_ready(player, game)
+        weapon_ready_bob(player, game)
+        unless firing
+          player.attackdown = false
+          player.refire = 0
+        end
         return
       end
       tick_ready(player, game)
+      # ≡ player.py:720+: A_WeaponReady faz bob em psp->sy para o A_Lower comecar do topo.
+      weapon_ready_bob(player, game)
       return if firing
 
       player.attackdown = false
       player.refire = 0
+    end
+
+    # ≡ player.py:656-663: A_WeaponReady faz bob em psp->sy.
+    def weapon_ready_bob(player, game)
+      lt = game&.leveltime || 0
+      angle = (128 * lt) & Defs::FINEMASK
+      angle &= Defs::FINEANGLES / 2 - 1
+      player.psprite_sy = WEAPONTOP + Compat.fixed_mul(player.bob || 0, Tables.finesine[angle])
+    end
+
+    # ≡ player.py:_select_fallback: troca para a primeira arma com muniacao.
+    def select_fallback(player, game)
+      wad = game&.wad
+      commercial = !wad.nil? && wad.check_num_for_name('MAP01') >= 0
+      shareware = !commercial && !wad.nil? && wad.check_num_for_name('E2M1') < 0
+      if player.weaponowned[Defs::WP_PLASMA] && player.ammo[Defs::AM_CELL] != 0 && !shareware
+        player.pendingweapon = Defs::WP_PLASMA
+      elsif player.weaponowned[Defs::WP_SUPERSHOTGUN] && player.ammo[Defs::AM_SHELL] > 2 && commercial
+        player.pendingweapon = Defs::WP_SUPERSHOTGUN
+      elsif player.weaponowned[Defs::WP_CHAINGUN] && player.ammo[Defs::AM_CLIP] != 0
+        player.pendingweapon = Defs::WP_CHAINGUN
+      elsif player.weaponowned[Defs::WP_SHOTGUN] && player.ammo[Defs::AM_SHELL] != 0
+        player.pendingweapon = Defs::WP_SHOTGUN
+      elsif player.ammo[Defs::AM_CLIP] != 0
+        player.pendingweapon = Defs::WP_PISTOL
+      elsif player.weaponowned[Defs::WP_CHAINSAW]
+        player.pendingweapon = Defs::WP_CHAINSAW
+      elsif player.weaponowned[Defs::WP_MISSILE] && player.ammo[Defs::AM_MISL] != 0
+        player.pendingweapon = Defs::WP_MISSILE
+      elsif player.weaponowned[Defs::WP_BFG] && player.ammo[Defs::AM_CELL] > 40 && !shareware
+        player.pendingweapon = Defs::WP_BFG
+      else
+        player.pendingweapon = Defs::WP_FIST
+      end
     end
 
     def lower_weapon(player, game)
@@ -609,6 +726,8 @@ module Doom
       game.start_sound('sawup') if player.readyweapon == Defs::WP_CHAINSAW
       player.psprite_state = 'up'
       player.psprite_body = WEAPON_PATCH[player.readyweapon] || 'PISGA0'
+      # ≡ player.py:745-746: A_Lower chama P_BringUpWeapon, que roda A_Raise no mesmo tic.
+      raise_weapon(player, game)
     end
 
     def raise_weapon(player, game)
@@ -617,7 +736,32 @@ module Doom
       return if player.psprite_sy > WEAPONTOP
 
       player.psprite_sy = WEAPONTOP
+      # ≡ player.py:758-781: A_Raise → P_SetPsprite(readystate) → A_WeaponReady no mesmo tic.
+      if player.pendingweapon != Defs::WP_NOCHANGE || player.health <= 0
+        lower_weapon(player, game)
+        return
+      end
       start_ready(player, game)
+      firing = (player.cmd.buttons & Defs::BT_ATTACK) != 0
+      ammo_type = WEAPON_AMMO[player.readyweapon]
+      can_fire = ammo_type.nil? || player.ammo[ammo_type] >= ammo_needed(player.readyweapon)
+      if firing && !can_fire
+        select_fallback(player, game)
+        lower_weapon(player, game)
+        return
+      end
+      if firing && can_fire && (!player.attackdown || ![Defs::WP_MISSILE, Defs::WP_BFG].include?(player.readyweapon))
+        player.psprite_state = 'atk'
+        player.psprite_step = 0
+        player.attackdown = true
+        enter_atk_step(player, game, ammo_type, firing, can_fire)
+        return
+      end
+      weapon_ready_bob(player, game)
+      unless firing
+        player.attackdown = false
+        player.refire = 0
+      end
     end
 
     def start_ready(player, game)
@@ -657,6 +801,16 @@ module Doom
       seq = WEAPON_ATK[player.readyweapon] || WEAPON_ATK[Defs::WP_PISTOL]
       loop do
         if player.psprite_step >= seq.length
+          # ≡ player.py:821-837.
+          if player.pendingweapon != Defs::WP_NOCHANGE
+            lower_weapon(player, game)
+            return
+          end
+          if firing && !can_fire
+            select_fallback(player, game)
+            lower_weapon(player, game)
+            return
+          end
           if firing && can_fire && player.pendingweapon == Defs::WP_NOCHANGE
             player.psprite_step = 0
             next
@@ -668,11 +822,34 @@ module Doom
           end
           return
         end
+        Enemy.noise_alert(game.world, player.mo, game) if player.psprite_step.zero? && player.mo
         step = seq[player.psprite_step]
-        body, tics, do_fire, flash, flash_tics, light = step
-        if step.length > 6 && step[6] && firing && can_fire && player.pendingweapon == Defs::WP_NOCHANGE && player.health.positive?
-          player.psprite_step = 0
-          next
+        body, tics, do_fire, flash, flash_tics, light = step[0], step[1], step[2], step[3], step[4], step[5]
+        action = step[6]
+        # ≡ player.py:843-863: A_CheckReload e A_ReFire sao ramos separados.
+        if action == 'checkreload'
+          unless can_fire
+            select_fallback(player, game)
+            lower_weapon(player, game)
+            return
+          end
+        elsif action
+          if firing && player.pendingweapon == Defs::WP_NOCHANGE && player.health.positive?
+            player.refire += 1
+            if can_fire
+              player.psprite_step = 0
+              next
+            end
+            select_fallback(player, game)
+            lower_weapon(player, game)
+            return
+          end
+          player.refire = 0
+          unless can_fire
+            select_fallback(player, game)
+            lower_weapon(player, game)
+            return
+          end
         end
         player.psprite_body = body
         player.psprite_tics = tics
@@ -688,13 +865,14 @@ module Doom
       end
     end
 
-    def gun_shot(player, game, accurate)
+    # ≡ player.py:889-900: P_GunShot nao faz P_BulletSlope; rele o global a cada pellet.
+    def gun_shot(player, game, accurate, slope = nil)
       mo = player.mo
-      slope = Collision.bullet_slope(game.world, mo)
       damage = 5 * ((Rng.p_random % 3) + 1)
       angle = mo.angle
       angle = Compat.as_u32(angle + (Rng.p_random - Rng.p_random) * 262_144) unless accurate
-      Collision.line_attack(game.world, mo, damage, game, Defs::MISSILERANGE, angle, slope)
+      aim = slope.nil? ? Collision.get_bulletslope : slope
+      Collision.line_attack(game.world, mo, damage, game, Defs::MISSILERANGE, angle, aim)
     end
 
     def do_shot(player, game, ammo_type)
@@ -712,16 +890,16 @@ module Doom
           player.flash_tics = 4
         end
         if weapon == Defs::WP_MISSILE
-          Enemy.spawn_player_missile(game.world, mo, 'MISL', 20 * Defs::FRACUNIT, 20, 'rocket')
+          Enemy.spawn_player_missile(game.world, mo, 'MISL', 20 * Defs::FRACUNIT, 20, 'rocket', game)
           game.start_sound('rlaunc')
         elsif weapon == Defs::WP_PLASMA
-          Enemy.spawn_player_missile(game.world, mo, 'PLSS', 25 * Defs::FRACUNIT, 5, 'plasma')
+          Enemy.spawn_player_missile(game.world, mo, 'PLSS', 25 * Defs::FRACUNIT, 5, 'plasma', game)
           game.start_sound('plasma')
         else
-          Enemy.spawn_player_missile(game.world, mo, 'BFS1', 25 * Defs::FRACUNIT, 100, 'bfg')
+          Enemy.spawn_player_missile(game.world, mo, 'BFS1', 25 * Defs::FRACUNIT, 100, 'bfg', game)
           game.start_sound('bfg')
         end
-        player.refire += 1
+        # ≡ player.py:927-929: refire so no A_ReFire, nao aqui.
         player.attackdown = true
         Enemy.noise_alert(game.world, mo, game)
         return
@@ -730,29 +908,33 @@ module Doom
         damage = ((Rng.p_random % 10) + 1) * 2
         damage *= 10 if player.powers[Defs::PW_STRENGTH] != 0
         angle = Compat.as_u32(mo.angle + (Rng.p_random - Rng.p_random) * 262_144)
-        game.start_sound('punch') if Collision.line_attack(game.world, mo, damage, game, Defs::MELEERANGE, angle)
+        hit = Collision.line_attack(game.world, mo, damage, game, Defs::MELEERANGE, angle)
+        game.start_sound('punch') if hit
       elsif mo && weapon == Defs::WP_CHAINSAW
         damage = 2 * ((Rng.p_random % 10) + 1)
         angle = Compat.as_u32(mo.angle + (Rng.p_random - Rng.p_random) * 262_144)
         hit = Collision.line_attack(game.world, mo, damage, game, Defs::MELEERANGE + 1, angle)
         game.start_sound(hit ? 'sawhit' : 'sawful')
       elsif mo && weapon == Defs::WP_SHOTGUN
+        # ≡ player.py:944-950: um P_BulletSlope, depois 7x P_GunShot lendo o global.
         game.start_sound('shotgn')
+        Collision.bullet_slope(game.world, mo)
         7.times { gun_shot(player, game, false) }
       elsif mo && weapon == Defs::WP_SUPERSHOTGUN
         game.start_sound('dshtgn')
-        slope = Collision.bullet_slope(game.world, mo)
+        Collision.bullet_slope(game.world, mo)
         20.times do
           damage = 5 * ((Rng.p_random % 3) + 1)
           angle = Compat.as_u32(mo.angle + (Rng.p_random - Rng.p_random) * 524_288)
-          pellet = slope + (Rng.p_random - Rng.p_random) * 32
+          pellet = Collision.get_bulletslope + (Rng.p_random - Rng.p_random) * 32
           Collision.line_attack(game.world, mo, damage, game, Defs::MISSILERANGE, angle, pellet)
         end
       elsif mo
         game.start_sound('pistol')
+        Collision.bullet_slope(game.world, mo)
         gun_shot(player, game, player.refire.zero?)
       end
-      player.refire += 1
+      # ≡ player.py:964-967: refire so no A_ReFire, nao aqui.
       player.attackdown = true
       Enemy.noise_alert(game.world, mo, game) if mo
     end

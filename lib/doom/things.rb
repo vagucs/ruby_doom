@@ -25,7 +25,15 @@ module Doom
       kills = 0
       items = 0
       world.things.each do |mt|
-        next if mt.type == 11 || mt.type.between?(1, 4)
+        next if mt.type == 11
+        if mt.type.between?(1, 4)
+          # ≡ mobj.py:215-220: o player nasce AQUI, na posição da thing type 1,
+          # e não antes da lista — isso desloca os draws de lastlook dos monstros.
+          if mt.type == 1 && game && game.player.nil?
+            game.player = Actors.spawn_player(world, mt)
+          end
+          next
+        end
         next if (mt.options & bit).zero? || (mt.options & 16) != 0
 
         typ = Info.mobj_type_for_doomednum(mt.type)
@@ -36,7 +44,12 @@ module Doom
 
         z = (flags & Defs::MF_SPAWNCEILING) != 0 ? Thinker::ONCEILINGZ : Thinker::ONFLOORZ
         mo = Thinker.spawn_mobj(world, mt.x * Defs::FRACUNIT, mt.y * Defs::FRACUNIT, z, typ, game)
-        mo.tics = 1 + (Rng.p_random % mo.tics) if mo.tics.positive?
+        $stderr.puts "SPAWN idx=#{world.mobjs.length - 1} type=#{typ} doomed=#{mt.type} rng=#{Rng.index} tics_base=#{mo.tics}" if ENV['DBG_SPAWN']
+        if mo.tics.positive?
+          r = Rng.p_random
+          mo.tics = 1 + (r % mo.tics)
+          $stderr.puts "SPAWN idx=#{world.mobjs.length - 1} type=#{typ} rng=#{Rng.index} tics_base=10 r=#{r} tics_final=#{mo.tics}" if ENV['DBG_SPAWN']
+        end
         mo.angle = Compat.as_u32((mt.angle / 45) * 0x20000000)
         mo.spawnpoint = mt
         mo.flags |= Defs::MF_AMBUSH if (mt.options & Defs::MTF_AMBUSH) != 0

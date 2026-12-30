@@ -29,25 +29,12 @@ module Doom
     def init_tables
       return if @finesine && !@finesine.empty?
 
-      n = Defs::FINEANGLES / 4 * 5
-      @finesine = Array.new(n) do |i|
-        a = (i + 0.5) * Math::PI * 2 / Defs::FINEANGLES
-        (Defs::FRACUNIT * Math.sin(a)).to_i
-      end
-      @finetangent = Array.new(Defs::FINEANGLES / 2) do |i|
-        a = (i - Defs::FINEANGLES / 4 + 0.5) * Math::PI * 2 / Defs::FINEANGLES
-        begin
-          v = (Defs::FRACUNIT * Math.tan(a)).to_i
-        rescue FloatDomainError, RangeError
-          v = a.positive? ? 0x7FFFFFFF : -0x7FFFFFFF
-        end
-        v = 0x7FFFFFFF if v > 0x7FFFFFFF
-        v = -0x7FFFFFFF if v < -0x7FFFFFFF
-        v
-      end
-      @tantoangle = Array.new(Defs::SLOPERANGE + 1) do |i|
-        Compat.as_u32((Math.atan(i.to_f / Defs::SLOPERANGE) / (Math::PI * 2) * 0xFFFFFFFF).to_i)
-      end
+      # ≡ tables.py:37-39: as tres tabelas sao as vanilla exatas (tables_data.rb).
+      @finesine = TablesData::FINESINE
+      # ≡ tables.py:40-41: finetangent/tantoangle sao as tabelas vanilla exatas
+      # (tables_data.py), nao valores recalculados com Math.tan/Math.atan.
+      @finetangent = TablesData::FINETANGENT
+      @tantoangle = TablesData::TANTOANGLE
     end
 
     def finesine_at(index)
@@ -59,7 +46,8 @@ module Doom
     end
 
     def fine_cos(angle)
-      @finesine[((Compat.as_u32(angle) >> Defs::ANGLETOFINESHIFT) + Defs::FINEANGLES / 4) & Defs::FINEMASK]
+      # ≡ tables.py:48-51: índice sem FINEMASK sobre a tabela estendida.
+      @finesine[((Compat.as_u32(angle) >> Defs::ANGLETOFINESHIFT) & Defs::FINEMASK) + Defs::FINEANGLES / 4]
     end
 
     def slope_div(num, den)

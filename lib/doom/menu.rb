@@ -191,7 +191,7 @@ module Doom
       @item_on = @menus['main'].last_on
       @message = nil
       @save_string_enter = false
-      @sound.play('swtchn')
+      @sound&.play('swtchn')
     end
 
     def clear
@@ -247,7 +247,7 @@ module Doom
       if key == KEY_ESCAPE
         menu.last_on = @item_on
         clear
-        @sound.play('swtchx')
+        @sound&.play('swtchx')
         return true
       end
       if key == KEY_BACKSPACE
@@ -255,11 +255,11 @@ module Doom
         if menu.prev
           @screen = menu.prev
           @item_on = @menus[@screen].last_on
-          @sound.play('swtchx')
-        else
+          @sound&.play('swtchx')
+         else
           clear
-          @sound.play('swtchx')
-        end
+          @sound&.play('swtchx')
+         end
         return true
       end
       if key == KEY_DOWN
@@ -273,7 +273,7 @@ module Doom
       if [KEY_LEFT, KEY_RIGHT].include?(key)
         item = menu.items[@item_on]
         if item.status == 2 && !item.action.empty?
-          @sound.play('stnmov')
+          @sound&.play('stnmov')
           do_action(item.action, key == KEY_LEFT ? 0 : 1)
         end
         return true
@@ -282,7 +282,7 @@ module Doom
         item = menu.items[@item_on]
         if item.status != 0
           menu.last_on = @item_on
-          @sound.play('pistol')
+          @sound&.play('pistol')
           do_action(item.action, item.status == 2 ? 1 : @item_on)
         end
         return true
@@ -312,7 +312,7 @@ module Doom
       if menu.routine == 'options'
         draw_thermo(fb, menu.x, menu.y + (LINEHEIGHT * 4), 9, @game.screen_size)
         draw_thermo(fb, menu.x, menu.y + (LINEHEIGHT * 6), 10, @game.mouse_sensitivity)
-      elsif menu.routine == 'sound'
+      elsif menu.routine == 'sound' && @game.sound
         draw_thermo(fb, menu.x, menu.y + LINEHEIGHT, 16, @game.sound.sfx_volume)
         draw_thermo(fb, menu.x, menu.y + (LINEHEIGHT * 3), 16, @game.sound.music_volume)
       end
@@ -342,7 +342,7 @@ module Doom
       n = menu.items.length
       loop do
         @item_on = (@item_on + step) % n
-        @sound.play('pstop')
+        @sound&.play('pstop')
         break if menu.items[@item_on].status != -1
       end
     end
@@ -362,13 +362,13 @@ module Doom
         open_load
       when 'savegame'
         if @game.gamestate != Defs::GS_LEVEL || @game.player.nil?
-          @sound.play('oof')
+          @sound&.play('oof')
         else
           open_save
         end
       when 'loadslot'
         if !@save_slot_ok[choice] || !@game.load_game(choice)
-          @sound.play('oof')
+          @sound&.play('oof')
         else
           clear
         end
@@ -390,7 +390,7 @@ module Doom
         @message_action = 'quit'
       when 'endgame'
         if @game.gamestate != Defs::GS_LEVEL
-          @sound.play('oof')
+          @sound&.play('oof')
         else
           @message = 'END GAME?'
           @message_confirm = true
@@ -419,9 +419,13 @@ module Doom
           @game.mouse_sensitivity -= 1
         end
       when 'sfxvol'
+        return unless @game.sound
+
         vol = @game.sound.sfx_volume
         @game.sound.set_sfx_volume(choice != 0 ? [15, vol + 1].min : [0, vol - 1].max)
       when 'musvol'
+        return unless @game.sound
+
         vol = @game.sound.music_volume
         @game.sound.set_music_volume(choice != 0 ? [15, vol + 1].min : [0, vol - 1].max)
       when 'episode'
@@ -447,7 +451,7 @@ module Doom
       @menus['read1'].last_on = 0
       @screen = 'read1'
       @item_on = 0
-      @sound.play('swtchn')
+      @sound&.play('swtchn')
     end
 
     def goto(name)
@@ -477,7 +481,7 @@ module Doom
         @screen = 'load'
         @item_on = @menus['load'].last_on
       end
-      @sound.play('swtchn')
+      @sound&.play('swtchn')
     end
 
     def open_save
@@ -491,7 +495,7 @@ module Doom
         @screen = 'save'
         @item_on = @menus['save'].last_on
       end
-      @sound.play('swtchn')
+      @sound&.play('swtchn')
     end
 
     def begin_save_name(slot)
@@ -523,7 +527,7 @@ module Doom
         elsif @game.save_game(slot, @save_strings[slot])
           clear
         else
-          @sound.play('oof')
+          @sound&.play('oof')
         end
         return true
       end

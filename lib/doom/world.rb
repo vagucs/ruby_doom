@@ -17,7 +17,7 @@ module Doom
   class Sector
     attr_accessor :floorheight, :ceilingheight, :floorpic, :ceilingpic,
                   :lightlevel, :special, :tag, :lines, :i_sector, :specialdata,
-                  :soundtraversed, :soundtarget, :validcount
+                  :soundtraversed, :soundtarget, :validcount, :blockbox, :soundorg
 
     def initialize
       @floorheight = @ceilingheight = 0
@@ -27,6 +27,8 @@ module Doom
       @soundtraversed = 0
       @soundtarget = nil
       @validcount = 0
+      @blockbox = [0, 0, 0, 0]
+      @soundorg = nil
     end
   end
 
@@ -124,6 +126,7 @@ module Doom
       @rejectmatrix = wad.cache_lump_num(lumpnum + 9)
       @numnodes = @nodes.length
       @subsectors.each { |ss| ss.sector = @segs[ss.firstline].frontsector }
+      group_lines_blockboxes
     end
 
     def player_start
@@ -147,6 +150,44 @@ module Doom
       left = Compat.as_i32(node.dy >> 16) * dx
       right = dy * Compat.as_i32(node.dx >> 16)
       right >= left ? 1 : 0
+    end
+
+    def group_lines_blockboxes
+      return if @bmapwidth <= 0 || @bmapheight <= 0
+
+      @sectors.each do |sector|
+         left = right = bottom = top = nil
+         sector.lines.each do |li|
+            next if li.v1.nil? || li.v2.nil?
+
+            [li.v1, li.v2].each do |v|
+               left = v.x if left.nil? || v.x < left
+               right = v.x if right.nil? || v.x > right
+               bottom = v.y if bottom.nil? || v.y < bottom
+               top = v.y if top.nil? || v.y > top
+            end
+         end
+         if left.nil?
+            sector.blockbox = [0, 0, 0, 0]
+            next
+         end
+         sector.soundorg = Struct.new(:x, :y).new((right + left) / 2, (top + bottom) / 2)
+         block = Compat.shar(top - @bmaporgy + Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+         block = @bmapheight - 1 if block >= @bmapheight
+         boxtop = [0, block].max
+         block = Compat.shar(bottom - @bmaporgy - Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+         boxbottom = [0, block].max
+         block = Compat.shar(right - @bmaporgx + Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+         block = @bmapwidth - 1 if block >= @bmapwidth
+         boxright = [0, block].max
+         block = Compat.shar(left - @bmaporgx - Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+         boxleft = [0, block].max
+         sector.blockbox = [0, 0, 0, 0]
+         sector.blockbox[Defs::BOXLEFT] = boxleft
+         sector.blockbox[Defs::BOXRIGHT] = boxright
+         sector.blockbox[Defs::BOXBOTTOM] = boxbottom
+         sector.blockbox[Defs::BOXTOP] = boxtop
+      end
     end
 
     private

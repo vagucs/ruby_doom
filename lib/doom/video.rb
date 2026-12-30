@@ -100,9 +100,12 @@ module Doom
     attr_accessor :sfx_volume
     attr_reader :scale, :fullscreen, :mouse_fire
 
-    def init(scale: 2, vsync: true)
+    def init(scale: 2, vsync: true, nographics: false)
       SDL.load!
       @scale = scale.clamp(1, 6)
+      @nographics = nographics
+      return if @nographics
+
       rc = SDL.SDL_Init(SDL::SDL_INIT_VIDEO | SDL::SDL_INIT_EVENTS)
       raise "SDL_Init: #{error}" if rc != 0
 
@@ -140,6 +143,7 @@ module Doom
 
     def set_palette(pal)
       pal = pal.byteslice(0, 768).b
+      return if @nographics
       return if !@pair.empty? && pal == @palette
 
       @palette = pal
@@ -156,6 +160,7 @@ module Doom
     end
 
     def upload(fb)
+      return if @nographics
       n = (Defs::SCREENWIDTH * Defs::SCREENHEIGHT) >> 1
       pix = @pixels
       pair = @pair
@@ -199,6 +204,7 @@ module Doom
     end
 
     def present(fb)
+      return if @nographics
       pump_audio
       upload(fb)
       SDL.SDL_UpdateTexture(@texture, nil, @pixel_ptr, Defs::SCREENWIDTH * 4)
@@ -208,6 +214,7 @@ module Doom
     end
 
     def poll
+      return [] if @nographics
       keys = []
       while SDL.SDL_PollEvent(@event) != 0
         type = @event.read_uint32
@@ -244,14 +251,17 @@ module Doom
     end
 
     def down?(sym)
+      return false if @nographics
       @down[sym] == true
     end
 
     def release_keys
+      return if @nographics
       @down.clear
     end
 
     def take_mouse
+      return [0, 0] if @nographics
       dx = @mouse_dx
       dy = @mouse_dy
       @mouse_dx = 0
@@ -272,12 +282,14 @@ module Doom
     end
 
     def toggle_fullscreen
+      return if @nographics
       @fullscreen = !@fullscreen
       flag = @fullscreen ? SDL::SDL_WINDOW_FULLSCREEN_DESKTOP : 0
       SDL.SDL_SetWindowFullscreen(@window, flag)
     end
 
     def set_relative_mouse(on)
+      return if @nographics
       flag = on ? 1 : 0
       return if @relative == flag
 
@@ -287,14 +299,19 @@ module Doom
     end
 
     def ticks
+      # Sem graficos: relogio simulado, para os tics rodarem sem esperar o tempo real.
+      return (@fake_ticks = (@fake_ticks || 0) + 1000) if @nographics
+
       SDL.SDL_GetTicks
     end
 
     def delay(ms)
+      return if @nographics
       SDL.SDL_Delay(ms)
     end
 
     def shutdown
+      return if @nographics
       SDL.SDL_CloseAudioDevice(@audio) unless @audio.zero?
       @audio = 0
       SDL.SDL_DestroyTexture(@texture) if @texture && !@texture.null?
@@ -329,7 +346,7 @@ module Doom
     end
 
     def pump_audio
-      return if @audio.zero?
+      return if @nographics || @audio.zero?
 
       queued = SDL.SDL_GetQueuedAudioSize(@audio)
       limit = 512 * 2 * 4

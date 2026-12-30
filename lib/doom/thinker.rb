@@ -33,7 +33,7 @@ module Doom
       mo.doomednum = info[Info::MI_DOOMEDNUM]
       mo.alive = true
       mo.damage = info[Info::MI_DAMAGE]
-      mo.reactiontime = info[Info::MI_REACTIONTIME] if game.nil? || game.skill != Defs::SK_NIGHTMARE
+      mo.reactiontime = info[Info::MI_REACTIONTIME] if game && game.skill != Defs::SK_NIGHTMARE
       mo.lastlook = Rng.p_random % 4
       if z == ONCEILINGZ || ((info[Info::MI_FLAGS] & Defs::MF_SPAWNCEILING) != 0 && z == ONFLOORZ)
         mo.z = mo.ceilingz - mo.height
@@ -69,11 +69,13 @@ module Doom
           return false
         end
         st = Info::STATES[state]
+        old_state = mo.istate
         mo.istate = state
         mo.tics = st[2]
         mo.sprite = Info::SPRNAMES[st[0]]
         mo.frame = st[1]
         act = Info::ACTIONS[st[3]]
+        Enemy.dbg_log("set_mobj_state mo=#{mo.object_id} type=#{mo.type} old=#{old_state} new=#{state} tics=#{mo.tics} act=#{act} movedir=#{mo.movedir} movecount=#{mo.movecount} target=#{mo.target&.object_id} x=#{mo.x} y=#{mo.y} tic=#{game.leveltime} rng=#{Doom::Rng.index}") if Enemy.dbg_trace? && (mo.type == 11 || mo.type == 1) && game.leveltime >= 40
         if act && !act.empty?
           Enemy.call_action(act, mo, world, game)
           return false unless mo.alive
@@ -92,12 +94,16 @@ module Doom
         return unless mo.alive
       end
       if mo.z != mo.floorz || !mo.momz.zero?
+        # ≡ thinker.py:161-164: mobj_z para todos (o jogador tambem).
         Enemy.mobj_z(mo, world, game)
         return unless mo.alive
       end
       if mo.tics != -1
         mo.tics -= 1
-        set_mobj_state(mo, Info::STATES[mo.istate][4], world, game) unless mo.tics.positive?
+        Enemy.dbg_log("mobj_thinker mo=#{mo.object_id} type=#{mo.type} istate=#{mo.istate} tics=#{mo.tics} next=#{Info::STATES[mo.istate][4]} movedir=#{mo.movedir} movecount=#{mo.movecount} target=#{mo.target&.object_id} tic=#{game.leveltime}") if Enemy.dbg_trace?
+        if !mo.tics.positive?
+          set_mobj_state(mo, Info::STATES[mo.istate][4], world, game)
+        end
         return
       end
       return if (mo.flags & Defs::MF_COUNTKILL).zero?

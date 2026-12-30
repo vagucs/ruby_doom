@@ -82,16 +82,38 @@ module Doom
       PICKUP[doomednum]
     end
 
-    def give_ammo(player, ammo, num)
+    def give_ammo(player, ammo, num, game = nil)
+      return false if ammo < 0 || ammo > 3
       return false if player.ammo[ammo] >= player.maxammo[ammo]
 
-      player.ammo[ammo] = [player.maxammo[ammo], player.ammo[ammo] + Deh.current.clipammo[ammo] * num].min
+      old = player.ammo[ammo]
+      add = num != 0 ? Deh.current.clipammo[ammo] * num : (Deh.current.clipammo[ammo] / 2)
+      skill = game ? game.skill : Defs::SK_MEDIUM
+      add *= 2 if skill == Defs::SK_BABY || skill == Defs::SK_NIGHTMARE
+      player.ammo[ammo] = [player.maxammo[ammo], player.ammo[ammo] + add].min
+      return true if old != 0
+
+      # Vanilla P_GiveAmmo: muniacao vazia prefere a arma correspondente.
+      if ammo == Defs::AM_CLIP && player.readyweapon == Defs::WP_FIST
+         player.pendingweapon = player.weaponowned[Defs::WP_CHAINGUN] ? Defs::WP_CHAINGUN : Defs::WP_PISTOL
+      elsif ammo == Defs::AM_SHELL && [Defs::WP_FIST, Defs::WP_PISTOL].include?(player.readyweapon) && player.weaponowned[Defs::WP_SHOTGUN]
+         player.pendingweapon = Defs::WP_SHOTGUN
+      elsif ammo == Defs::AM_CELL && [Defs::WP_FIST, Defs::WP_PISTOL].include?(player.readyweapon) && player.weaponowned[Defs::WP_PLASMA]
+         player.pendingweapon = Defs::WP_PLASMA
+      elsif ammo == Defs::AM_MISL && player.readyweapon == Defs::WP_FIST && player.weaponowned[Defs::WP_MISSILE]
+         player.pendingweapon = Defs::WP_MISSILE
+      end
       true
     end
 
     def touch(game, special, toucher)
+      # ≡ mobj.py:299-301: rejeita se o item esta alto/baixo demais para o toucher.
+      delta = special.z - toucher.z
+      return if delta > toucher.height || delta < -8 * Defs::FRACUNIT
+
       player = toucher.player
-      return if player.nil? || !special.alive
+      # ≡ mobj.py:303: coletor morto nao pega item.
+      return if player.nil? || !special.alive || toucher.health <= 0
 
       kind, extra = if special.info && !special.info[0].to_s.empty?
                       special.info
@@ -148,27 +170,36 @@ module Doom
         player.set_message(KEY_NAMES[extra.to_i] || 'Voce pegou uma chave.')
       when 'weapon'
         weapon = extra.to_i
-        player.weaponowned[weapon] = true
-        player.pendingweapon = weapon if player.readyweapon != weapon
-        if [Defs::WP_SHOTGUN, Defs::WP_SUPERSHOTGUN].include?(weapon)
-          give_ammo(player, Defs::AM_SHELL, 1)
-        elsif weapon == Defs::WP_CHAINGUN
-          give_ammo(player, Defs::AM_CLIP, 1)
-        elsif weapon == Defs::WP_MISSILE
-          give_ammo(player, Defs::AM_MISL, 1)
-        elsif [Defs::WP_PLASMA, Defs::WP_BFG].include?(weapon)
-          give_ammo(player, Defs::AM_CELL, 1)
+        clips = (special.flags & Defs::MF_DROPPED).zero? ? 2 : 1
+        ammo_map = {
+          Defs::WP_SHOTGUN => Defs::AM_SHELL,
+          Defs::WP_SUPERSHOTGUN => Defs::AM_SHELL,
+          Defs::WP_CHAINGUN => Defs::AM_CLIP,
+          Defs::WP_MISSILE => Defs::AM_MISL,
+          Defs::WP_PLASMA => Defs::AM_CELL,
+          Defs::WP_BFG => Defs::AM_CELL
+        }
+        gave_ammo = false
+        gave_ammo = give_ammo(player, ammo_map[weapon], clips, game) if ammo_map.key?(weapon)
+        gave_weapon = false
+        unless player.weaponowned[weapon]
+          gave_weapon = true
+          player.weaponowned[weapon] = true
+          player.pendingweapon = weapon
         end
-        player.set_message(WEAPON_NAMES[weapon] || 'Voce pegou uma arma!')
-        game.start_sound('wpnup')
+        taken = gave_weapon || gave_ammo
+        if taken
+          player.set_message(WEAPON_NAMES[weapon] || 'Voce pegou uma arma!')
+          game.start_sound('wpnup')
+        end
       when 'ammo'
         ammo, num = extra
-        taken = give_ammo(player, ammo, num)
+        taken = give_ammo(player, ammo, num, game)
         player.set_message('Voce pegou municao.') if taken
       when 'backpack'
         4.times do |i|
           player.maxammo[i] = player.maxammo[i] < 400 ? player.maxammo[i] * 2 : player.maxammo[i]
-          give_ammo(player, i, 1)
+          give_ammo(player, i, 1, game)
         end
         player.set_message('Voce pegou uma mochila cheia de municao!')
       when 'item'

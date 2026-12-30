@@ -51,6 +51,12 @@ module Doom
 
     def damage_mobj(target, source, damage, inflictor = nil)
       return unless target.alive && (target.flags & Defs::MF_SHOOTABLE) != 0
+      return if target.health <= 0
+      if (target.flags & Defs::MF_SKULLFLY) != 0
+         target.momx = 0
+         target.momy = 0
+         target.momz = 0
+      end
 
       damage >>= 1 if target.player && @skill == Defs::SK_BABY
       src = inflictor || source
@@ -69,45 +75,49 @@ module Doom
       end
       if target.player
         player = target.player
-        return if ((player.cheats & Defs::CF_GODMODE) != 0 || !player.powers[0].zero?) && damage < 1000
+         # Hell hack (sector special 11).
+         sec = target.subsector&.sector
+         if sec.nil? && @world
+            sec = @world.point_in_subsector(target.x, target.y).sector
+         end
+         if sec && sec.special == 11 && damage >= target.health
+            damage = target.health - 1
+         end
+         return if ((player.cheats & Defs::CF_GODMODE) != 0 || !player.powers[Defs::PW_INVULNERABILITY].zero?) && damage < 1000
 
-        saved = 0
-        unless player.armortype.zero?
-          saved = damage / (player.armortype == 1 ? 3 : 2)
-          if player.armorpoints <= saved
-            saved = player.armorpoints
-            player.armortype = 0
-          end
-          player.armorpoints -= saved
-        end
-        damage -= saved
-        player.health -= damage
-        target.health = player.health
-        player.damagecount += damage
-        player.damagecount = 100 if player.damagecount > 100
-        player.attacker = source
-        if player.health <= 0
-          player.health = 0
-          target.health = 0
-          player.playerstate = Defs::PST_DEAD
-          target.alive = false
-          target.flags &= ~(Defs::MF_SOLID | Defs::MF_SHOOTABLE)
-          start_sound('pldeth')
-        else
-          start_sound('plpain')
-          pain_or_wake(target, source)
-        end
-        return
+         saved = 0
+         unless player.armortype.zero?
+            saved = damage / (player.armortype == 1 ? 3 : 2)
+            if player.armorpoints <= saved
+               saved = player.armorpoints
+               player.armortype = 0
+            end
+            player.armorpoints -= saved
+         end
+         damage -= saved
+         player.health -= damage
+         player.health = 0 if player.health < 0
+         player.attacker = source
+         player.damagecount += damage
+         player.damagecount = 100 if player.damagecount > 100
       end
       target.health -= damage
+      target.health = player.health if target.player
       if target.health <= 0
-        Enemy.kill_monster(target, self, source)
-        return
+         if target.player
+            target.player.playerstate = Defs::PST_DEAD
+            target.flags &= ~Defs::MF_SOLID
+            start_sound('pldeth')
+         end
+         Enemy.kill_monster(target, self, source)
+         return
       end
+      start_sound('plpain') if target.player
       pain_or_wake(target, source)
     end
 
     def pain_or_wake(target, source)
+      # ≡ game.py:321-350: match PHP painOrWake / vanilla threshold.
       info = Info::MOBJINFO[target.type]
       if Rng.p_random < info[Info::MI_PAINCHANCE] && (target.flags & Defs::MF_SKULLFLY).zero?
         target.flags |= Defs::MF_JUSTHIT
@@ -115,8 +125,12 @@ module Doom
       end
       target.reactiontime = 0
       return if source.nil? || source.equal?(target) || target.player
+      return unless target.threshold.zero? || target.type == Info::MT_VILE
+      return if source.type == Info::MT_VILE
 
       target.target = source
+      target.threshold = 100 # BASETHRESHOLD
+      # p_inter.c: only spawnstate (not spawnstate+1).
       return unless target.istate == info[Info::MI_SPAWNSTATE] && !info[Info::MI_SEESTATE].zero?
 
       Thinker.set_mobj_state(target, info[Info::MI_SEESTATE], @world, self)
@@ -153,15 +167,74 @@ module Doom
       Rng.p_random
     end
 
-    def tick(world, game)
+    # Instrumentação de debug: loga draws de RNG por mobj no tic 47.
+    @@dbg_trace = false
+    @@dbg_tic = nil
+    @@dbg_mo = nil
+
+    def self.dbg_trace=(v)
+      @@dbg_trace = v
+    end
+
+    def self.dbg_tic=(v)
+      @@dbg_tic = v
+    end
+
+    def self.dbg_mo=(mo)
+      @@dbg_mo = mo
+    end
+
+    def self.dbg_trace?
+      @@dbg_trace
+    end
+
+    def self.dbg_tic
+      @@dbg_tic
+    end
+
+    def self.dbg_log(msg)
+      return unless @@dbg_trace
+
+      $stderr.puts(msg)
+    end
+
+    def tick_enemies(world, game, missiles_only = nil)
       player = game.player
       return if player.nil? || player.mo.nil?
 
-      world.mobjs.dup.each do |mo|
-        next if mo.equal?(player.mo)
+      dbg_log("tick_enemies START missiles_only=#{missiles_only} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
 
-        Thinker.mobj_thinker(world, mo, game)
+      i = 0
+      while i < world.mobjs.length
+         mo = world.mobjs[i]
+         is_mis = (mo.flags & Defs::MF_MISSILE) != 0
+         if missiles_only == false && is_mis
+            i += 1
+            next
+         end
+         if missiles_only == true && !is_mis
+            i += 1
+            next
+         end
+         nxt = i + 1 < world.mobjs.length ? world.mobjs[i + 1] : nil
+         r0 = Rng.index
+         Thinker.mobj_thinker(world, mo, game)
+         dbg_log("mobj #{i} type=#{mo.type} istate=#{mo.istate} tics=#{mo.tics} draws=#{Rng.index - r0} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
+         if nxt.nil?
+            i += 1
+            next
+         end
+         found = -1
+         world.mobjs.each_with_index do |m, j|
+            if m.equal?(nxt)
+               found = j
+               break
+            end
+         end
+         i = found >= 0 ? found : i + 1
       end
+
+      dbg_log("tick_enemies END missiles_only=#{missiles_only} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
     end
 
     def info_of(mo)
@@ -171,19 +244,20 @@ module Doom
     def kill_monster(mo, game, source)
       info = info_of(mo)
       mo.flags &= ~(Defs::MF_SHOOTABLE | Defs::MF_FLOAT | Defs::MF_SKULLFLY)
+      mo.flags &= ~Defs::MF_NOGRAVITY unless mo.type == Info::MT_SKULL
       mo.flags |= Defs::MF_CORPSE | Defs::MF_DROPOFF
       mo.height >>= 2
-      if source&.player && (mo.flags & Defs::MF_COUNTKILL) != 0
+      if source && source.player && (mo.flags & Defs::MF_COUNTKILL) != 0
         source.player.killcount += 1
+      elsif source.nil? && (mo.flags & Defs::MF_COUNTKILL) != 0 && game.player
+        game.player.killcount += 1
       end
       xds = info[Info::MI_XDEATHSTATE]
       st = !xds.zero? && mo.health < -info[Info::MI_SPAWNHEALTH] ? xds : info[Info::MI_DEATHSTATE]
       Thinker.set_mobj_state(mo, st, game.world, game)
-      return unless mo.alive
-
       mo.tics -= p_random & 3
       mo.tics = 1 if mo.tics < 1
-      drop = { Info::MT_POSSESSED => Info::MT_CLIP, Info::MT_SHOTGUY => Info::MT_SHOTGUN, Info::MT_CHAINGUY => Info::MT_CHAINGUN }[mo.type]
+      drop = { Info::MT_WOLFSS => Info::MT_CLIP, Info::MT_POSSESSED => Info::MT_CLIP, Info::MT_SHOTGUY => Info::MT_SHOTGUN, Info::MT_CHAINGUY => Info::MT_CHAINGUN }[mo.type]
       return unless drop
 
       item = Thinker.spawn_mobj(game.world, mo.x, mo.y, Thinker::ONFLOORZ, drop, game)
@@ -193,7 +267,8 @@ module Doom
     def noise_alert(world, emitter, _game = nil)
       return if emitter.nil?
 
-      sec = world.point_in_subsector(emitter.x, emitter.y).sector
+      # ≡ enemy.py:265: Harbour uses emitter->subsector->sector (cached), not a fresh point query.
+      sec = (emitter.subsector || world.point_in_subsector(emitter.x, emitter.y)).sector
       world.validcount += 1
       recursive_sound(world, sec, 0, emitter)
     end
@@ -222,18 +297,22 @@ module Doom
     end
 
     def look(world, mo, player_mo, game)
+      # ≡ enemy.py:296-315: subsector from mo.subsector (not fresh query); no movedir/movecount clear.
       mo.threshold = 0
       see = false
-      targ = world.point_in_subsector(mo.x, mo.y).sector.soundtarget
+      sub = mo.subsector || world.point_in_subsector(mo.x, mo.y)
+      targ = sub.sector.soundtarget
       if targ && (targ.flags & Defs::MF_SHOOTABLE) != 0
         mo.target = targ
         see = (mo.flags & Defs::MF_AMBUSH) != 0 ? Collision.check_sight(world, mo, targ) : true
       end
-      return unless see || look_for_players(world, mo, player_mo, false)
+      Enemy.dbg_log("look mo=#{mo.object_id} type=#{mo.type} tic=#{game.leveltime} targ=#{targ&.object_id} ambush=#{(mo.flags & Defs::MF_AMBUSH) != 0} see=#{see} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
+      return unless see || look_for_players(world, mo, player_mo, false, game.leveltime)
 
-      mo.movedir = DI_NODIR
-      mo.movecount = 0
+      # Vanilla A_Look does not clear movedir/movecount (PHP/Harbour same).
+      Enemy.dbg_log("look mo=#{mo.object_id} play_see_sound tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       play_see_sound(mo, game)
+      Enemy.dbg_log("look mo=#{mo.object_id} set_mobj_state(#{info_of(mo)[Info::MI_SEESTATE]}) tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       Thinker.set_mobj_state(mo, info_of(mo)[Info::MI_SEESTATE], world, game)
     end
 
@@ -241,8 +320,8 @@ module Doom
       sound = info_of(mo)[Info::MI_SEESOUND]
       return if sound.nil? || sound.empty?
 
-      sound = %w[posit1 posit2 posit3][p_random % 3] if sound == 'posit1'
-      sound = %w[bgsit1 bgsit2][p_random % 2] if sound == 'bgsit1'
+      sound = %w[posit1 posit2 posit3][p_random % 3] if %w[posit1 posit2 posit3].include?(sound)
+      sound = %w[bgsit1 bgsit2][p_random % 2] if %w[bgsit1 bgsit2].include?(sound)
       game.start_sound(sound)
     end
 
@@ -250,12 +329,13 @@ module Doom
       sound = info_of(mo)[Info::MI_DEATHSOUND]
       return if sound.nil? || sound.empty?
 
-      sound = %w[podth1 podth2 podth3][p_random % 3] if sound == 'podth1'
-      sound = %w[bgdth1 bgdth2][p_random % 2] if sound == 'bgdth1'
+      sound = %w[podth1 podth2 podth3][p_random % 3] if %w[podth1 podth2 podth3].include?(sound)
+      sound = %w[bgdth1 bgdth2][p_random % 2] if %w[bgdth1 bgdth2].include?(sound)
       game.start_sound(sound)
     end
 
-    def look_for_players(world, mo, player_mo, allaround)
+    def look_for_players(world, mo, player_mo, allaround, tic = nil)
+      Enemy.dbg_log("look_for_players mo=#{mo.object_id} enter player_nil=#{player_mo.nil?} tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
       return false if player_mo.nil?
 
       count = 0
@@ -263,6 +343,7 @@ module Doom
       loop do
         unless mo.lastlook.zero?
           mo.lastlook = (mo.lastlook + 1) & 3
+          Enemy.dbg_log("look_for_players mo=#{mo.object_id} lastlook!=0 tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
           next
         end
         return false if count == 2 || mo.lastlook == stop
@@ -270,10 +351,12 @@ module Doom
         count += 1
         if player_mo.health <= 0 || (player_mo.flags & Defs::MF_SHOOTABLE).zero?
           mo.lastlook = (mo.lastlook + 1) & 3
+          Enemy.dbg_log("look_for_players mo=#{mo.object_id} player_not_shootable tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
           next
         end
         unless Collision.check_sight(world, mo, player_mo)
           mo.lastlook = (mo.lastlook + 1) & 3
+          Enemy.dbg_log("look_for_players mo=#{mo.object_id} check_sight=false tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
           next
         end
         unless allaround
@@ -283,17 +366,20 @@ module Doom
             dist = Collision.approx_distance(player_mo.x - mo.x, player_mo.y - mo.y)
             if dist > Defs::MELEERANGE
               mo.lastlook = (mo.lastlook + 1) & 3
+              Enemy.dbg_log("look_for_players mo=#{mo.object_id} dist>MELEERANGE tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
               next
             end
           end
         end
         mo.target = player_mo
+        Enemy.dbg_log("look_for_players mo=#{mo.object_id} FOUND tic=#{tic}") if @@dbg_trace && tic == @@dbg_tic
         return true
       end
     end
 
     def chase(world, mo, player_mo, game)
       info = info_of(mo)
+      Enemy.dbg_log("chase mo=#{mo.object_id} type=#{mo.type} tic=#{game.leveltime} reactiontime=#{mo.reactiontime} target=#{mo.target&.object_id} movecount=#{mo.movecount} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       mo.reactiontime -= 1 if mo.reactiontime != 0
       if mo.threshold != 0
         target = mo.target
@@ -306,18 +392,21 @@ module Doom
       face_movedir(mo) if mo.movedir < 8
       target = mo.target
       if target.nil? || (target.flags & Defs::MF_SHOOTABLE).zero?
-        return if look_for_players(world, mo, player_mo, true)
+        return if look_for_players(world, mo, player_mo, true, game.leveltime)
 
         Thinker.set_mobj_state(mo, info[Info::MI_SPAWNSTATE], world, game)
         return
       end
       if (mo.flags & Defs::MF_JUSTATTACKED) != 0
         mo.flags &= ~Defs::MF_JUSTATTACKED
+        Enemy.dbg_log("chase mo=#{mo.object_id} JUSTATTACKED new_chase_dir tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
         new_chase_dir(world, mo, game) if game.skill != Defs::SK_NIGHTMARE && !game.fastparm
         return
       end
       dist = Collision.approx_distance(target.x - mo.x, target.y - mo.y)
-      melee_range = Defs::MELEERANGE - 20 * Defs::FRACUNIT + target.radius
+      # PHP: reach uses target mobjinfo radius (not mo.radius). ≡ enemy.py:399-400
+      tgt_rad = Info::MOBJINFO[target.type][Info::MI_RADIUS]
+      melee_range = Defs::MELEERANGE - 20 * Defs::FRACUNIT + tgt_rad
       if !info[Info::MI_MELEESTATE].zero? && dist < melee_range && Collision.check_sight(world, mo, target)
         game.start_sound(info[Info::MI_ATTACKSOUND]) unless info[Info::MI_ATTACKSOUND].empty?
         Thinker.set_mobj_state(mo, info[Info::MI_MELEESTATE], world, game)
@@ -332,7 +421,15 @@ module Doom
         end
       end
       mo.movecount -= 1
-      new_chase_dir(world, mo, game) if mo.movecount.negative? || !move(world, mo, info[Info::MI_SPEED], game)
+      moved = nil
+      if mo.movecount.negative?
+        Enemy.dbg_log("chase mo=#{mo.object_id} movecount=#{mo.movecount} moved=skipped tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
+        new_chase_dir(world, mo, game)
+      else
+        moved = move(world, mo, info[Info::MI_SPEED], game)
+        Enemy.dbg_log("chase mo=#{mo.object_id} movecount=#{mo.movecount} moved=#{moved} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
+        new_chase_dir(world, mo, game) unless moved
+      end
       game.start_sound(info[Info::MI_ACTIVESOUND]) if !info[Info::MI_ACTIVESOUND].empty? && p_random < 3
     end
 
@@ -360,10 +457,24 @@ module Doom
     end
 
     def face_target(mo, target)
+      # ≡ enemy.py:583-588: A_FaceTarget clears AMBUSH; jitter aim if target is MF_SHADOW.
+      mo.flags &= ~Defs::MF_AMBUSH
       mo.angle = Collision.angle_to(mo.x, mo.y, target.x, target.y)
       return if (target.flags & Defs::MF_SHADOW).zero?
 
       mo.angle = Compat.as_u32(mo.angle + (p_random - p_random) * 2_097_152)
+    end
+
+    def check_melee_range(world, mo)
+      # ≡ enemy.py:591-600: P_CheckMeleeRange: reach uses target mobjinfo radius + sight.
+      target = mo.target
+      return false if target.nil?
+
+      rad = Info::MOBJINFO[target.type][Info::MI_RADIUS]
+      dist = Collision.approx_distance(target.x - mo.x, target.y - mo.y)
+      return false if dist >= Defs::MELEERANGE - 20 * Defs::FRACUNIT + rad
+
+      Collision.check_sight(world, mo, target)
     end
 
     def face_movedir(mo)
@@ -395,7 +506,8 @@ module Doom
         mo.movedir = DI_NODIR
         good = false
         hits.reverse_each do |ln|
-          good = true if ln.special != 0 && game && game.use_special(ln, mo, 0)
+          Enemy.dbg_log("move mo=#{mo.object_id} spechit special=#{ln.special} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
+          good = true if game && game.use_special(ln, mo, 0)
         end
         return good
       end
@@ -406,6 +518,7 @@ module Doom
 
     def new_chase_dir(world, mo, game)
       target = mo.target
+      Enemy.dbg_log("new_chase_dir mo=#{mo.object_id} enter target_nil=#{target.nil?} movedir=#{mo.movedir} x=#{mo.x} y=#{mo.y} z=#{mo.z} floorz=#{mo.floorz} flags=#{mo.flags} tgt_x=#{target&.x} tgt_y=#{target&.y} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       return if target.nil?
 
       old = mo.movedir
@@ -463,8 +576,8 @@ module Doom
           return
         end
       end
+      # Vanilla P_NewChaseDir: leave movecount unchanged when completely stuck.
       mo.movedir = DI_NODIR
-      mo.movecount = p_random & 15
     end
 
     def spawn_missile_mt(world, source, dest, typ, game, ang = nil)
@@ -483,32 +596,39 @@ module Doom
       mo.angle = ang
       mo.momx = Compat.fixed_mul(speed, Tables.fine_cos(ang))
       mo.momy = Compat.fixed_mul(speed, Tables.fine_sin(ang))
-      mo.momz = (dest.z - source.z) / steps
-      check_missile_spawn(mo)
+      # ≡ enemy.py:747: int((dest.z - source.z) / steps) — truncacao para zero,
+      # nao divisao inteira do Ruby (que arredonda para baixo em negativos).
+      mo.momz = ((dest.z - source.z).to_f / steps).to_i
+      check_missile_spawn(mo, world, game)
       mo
     end
 
-    def check_missile_spawn(mo)
+    def check_missile_spawn(mo, world = nil, game = nil)
+      # ≡ enemy.py:752-761: explode se o ponto de spawn esta bloqueado.
       mo.tics -= p_random & 3
       mo.tics = 1 if mo.tics < 1
       mo.x += mo.momx >> 1
       mo.y += mo.momy >> 1
       mo.z += mo.momz >> 1
+      return unless world && game
+      return if Collision.try_move(world, mo, mo.x, mo.y, game)
+
+      explode_missile(world, mo, game, nil)
     end
 
-    def spawn_player_missile(world, source, _sprite, _speed, damage, kind)
+    def spawn_player_missile(world, source, _sprite, _speed, damage, kind, game = nil)
       typ = kind == 'rocket' ? Info::MT_ROCKET : (kind == 'plasma' ? Info::MT_PLASMA : Info::MT_BFG)
       aim = Collision.missile_aim(world, source)
       ang = aim[:angle]
       speed = Info::MOBJINFO[typ][Info::MI_SPEED]
-      mo = Thinker.spawn_mobj(world, source.x, source.y, source.z + 32 * Defs::FRACUNIT, typ, nil)
+      mo = Thinker.spawn_mobj(world, source.x, source.y, source.z + 32 * Defs::FRACUNIT, typ, game)
       mo.target = source
       mo.angle = ang
       mo.momx = Compat.fixed_mul(speed, Tables.fine_cos(ang))
       mo.momy = Compat.fixed_mul(speed, Tables.fine_sin(ang))
       mo.momz = Compat.fixed_mul(speed, aim[:slope])
       mo.damage = damage if damage != 0
-      check_missile_spawn(mo)
+      check_missile_spawn(mo, world, game)
       mo
     end
 
@@ -640,6 +760,36 @@ module Doom
       explode_missile(world, mo, game, nil)
     end
 
+    # ≡ enemy.py:893-934: mobj_z sem o bloco de teto (usado pelo jogador).
+    def mobj_z_player(mo, world, game)
+      player = mo.player
+      if player && mo.z < mo.floorz
+        player.viewheight -= mo.floorz - mo.z
+        player.deltaviewheight = Compat.shar(Defs::VIEWHEIGHT - player.viewheight, 3)
+      end
+      mo.z += mo.momz
+      if mo.z <= mo.floorz
+        if mo.momz.negative?
+          if player && mo.momz < -Defs::GRAVITY * 8
+            player.deltaviewheight = Compat.shar(mo.momz, 3)
+            game&.start_sound('oof')
+          end
+          mo.momz = 0
+        end
+        mo.z = mo.floorz
+      elsif (mo.flags & Defs::MF_NOGRAVITY).zero?
+        mo.momz = mo.momz.zero? ? -Defs::GRAVITY * 2 : mo.momz - Defs::GRAVITY
+      end
+      return unless mo.z + mo.height > mo.ceilingz
+
+      mo.momz = 0 if mo.momz.positive?
+      mo.z = mo.ceilingz - mo.height
+      mo.momz = -mo.momz if (mo.flags & Defs::MF_SKULLFLY) != 0
+      return unless (mo.flags & Defs::MF_MISSILE) != 0 && (mo.flags & Defs::MF_NOCLIP).zero?
+
+      explode_missile(world, mo, game, nil)
+    end
+
     def missile_reaches(mo, other, x, y, z)
       return false if other.equal?(mo) || other.equal?(mo.target) || other.health <= 0
       return false if (other.flags & Defs::MF_SHOOTABLE).zero?
@@ -659,8 +809,9 @@ module Doom
     end
 
     def missile_victim(world, mo)
+      # ≡ enemy.py:956-959: use _tmx/_tmy (check_position fills these, not tmx/tmy).
       spots = [[mo.x, mo.y, mo.z]]
-      spots << [mo.tmx, mo.tmy, mo.z] if mo.tmx != mo.x || mo.tmy != mo.y
+      spots << [mo.tmx_test, mo.tmy_test, mo.z] if mo.tmx_test != mo.x || mo.tmy_test != mo.y
       best = nil
       best_dist = 1 << 62
       world.mobjs.each do |other|
@@ -678,31 +829,43 @@ module Doom
     end
 
     def explode_missile(world, mo, game, hit)
-      hit = missile_victim(world, mo) if hit.nil?
-      if hit && game
-        src = mo.target || mo
-        dmg = mo.damage.zero? ? info_of(mo)[Info::MI_DAMAGE] : mo.damage
-        game.damage_mobj(hit, src, dmg * ((p_random % 8) + 1), mo)
-      end
+      # ≡ enemy.py:973-986: no damage here — PIT_CheckThing already hit the target.
       mo.momx = mo.momy = mo.momz = 0
-      mo.flags &= ~Defs::MF_MISSILE
       Thinker.set_mobj_state(mo, info_of(mo)[Info::MI_DEATHSTATE], world, game)
+      mo.tics -= p_random & 3
+      mo.tics = 1 if mo.tics < 1
+      mo.flags &= ~Defs::MF_MISSILE
+      sfx = info_of(mo)[Info::MI_DEATHSOUND].to_s
+      game.start_sound(sfx) unless sfx.empty? || sfx == '0' || game.nil?
     end
 
     def radius_attack(world, spot, source, damage, game)
-      world.mobjs.dup.each do |other|
-        next if other.equal?(spot) || (other.flags & Defs::MF_SHOOTABLE).zero?
-        next if other.type == Info::MT_CYBORG || other.type == Info::MT_SPIDER
+      # ≡ enemy.py:989-1020: blockmap walk (yl..yh, xl..xh) so damage/kill RNG order matches vanilla.
+      dist_map = damage * Defs::FRACUNIT + Defs::MAXRADIUS
+      yh = Compat.shar(spot.y + dist_map - world.bmaporgy, Defs::MAPBLOCKSHIFT)
+      yl = Compat.shar(spot.y - dist_map - world.bmaporgy, Defs::MAPBLOCKSHIFT)
+      xh = Compat.shar(spot.x + dist_map - world.bmaporgx, Defs::MAPBLOCKSHIFT)
+      xl = Compat.shar(spot.x - dist_map - world.bmaporgx, Defs::MAPBLOCKSHIFT)
+      src = source || spot
 
-        dx = (other.x - spot.x).abs
-        dy = (other.y - spot.y).abs
-        dist = (dx > dy ? dx : dy) - other.radius
-        dist = 0 if dist.negative?
-        dist >>= 16
-        next if dist >= damage
-        next unless Collision.check_sight(world, other, spot)
+      hit = lambda do |other|
+         next true if (other.flags & Defs::MF_SHOOTABLE).zero?
+         next true if other.type == Info::MT_CYBORG || other.type == Info::MT_SPIDER
 
-        game.damage_mobj(other, source || spot, damage - dist, spot)
+         dx = (other.x - spot.x).abs
+         dy = (other.y - spot.y).abs
+         dist = (dx > dy ? dx : dy) - other.radius
+         dist = 0 if dist.negative?
+         dist >>= 16
+         next true if dist >= damage
+         game.damage_mobj(other, src, damage - dist, spot) if Collision.check_sight(world, other, spot)
+         true
+      end
+
+      yl.upto(yh) do |by|
+        xl.upto(xh) do |bx|
+          Collision.block_things(world, bx, by, &hit)
+        end
       end
     end
 
@@ -740,7 +903,9 @@ module Doom
       dist = Collision.approx_distance(dest.x - mo.x, dest.y - mo.y)
       steps = speed.zero? ? 1 : dist / speed
       steps = 1 if steps < 1
-      mo.momz = (dest.z + 40 * Defs::FRACUNIT - mo.z) / steps
+      # ≡ enemy.py:1060: int((dest.z + 40*FRACUNIT - mo.z) / steps) — truncacao
+      # para zero, nao divisao inteira do Ruby.
+      mo.momz = ((dest.z + 40 * Defs::FRACUNIT - mo.z).to_f / steps).to_i
     end
 
     def vile_chase(world, mo, game)
@@ -778,15 +943,19 @@ module Doom
     end
 
     def pain_shoot_skull(world, actor, game, ang)
-      count = world.mobjs.count { |other| other.type == Info::MT_SKULL && other.health.positive? }
-      return if count >= MAX_SKULLS
+      # ≡ enemy.py:1101-1121: conta todo MT_SKULL (inclusive corpses); pre usa actor+skull radius;
+      # z+8*FRACUNIT; try_move (nao check_position).
+      count = world.mobjs.count { |other| other.type == Info::MT_SKULL }
+      return if count > 20
 
-      pre = 4 * Defs::FRACUNIT + 3 * actor.radius / 2
+      skull_rad = Info::MOBJINFO[Info::MT_SKULL][Info::MI_RADIUS]
+      pre = 4 * Defs::FRACUNIT + 3 * (actor.radius + skull_rad) / 2
       x = actor.x + Compat.fixed_mul(pre, Tables.fine_cos(ang))
       y = actor.y + Compat.fixed_mul(pre, Tables.fine_sin(ang))
-      skull = Thinker.spawn_mobj(world, x, y, actor.z, Info::MT_SKULL, game)
+      z = actor.z + 8 * Defs::FRACUNIT
+      skull = Thinker.spawn_mobj(world, x, y, z, Info::MT_SKULL, game)
       skull.angle = ang
-      if Collision.check_position(world, skull, skull.x, skull.y).blocked
+      unless Collision.try_move(world, skull, skull.x, skull.y, game)
         game.damage_mobj(skull, actor, 10_000, actor)
         return
       end
@@ -918,14 +1087,15 @@ module Doom
       game.start_sound(sound)
       saved = mo.angle
       pellets.times do
-        mo.angle = Compat.as_u32(saved + ((p_random - p_random) << 20))
-        Collision.line_attack(world, mo, ((p_random % 5) + 1) * 3, game, Defs::MISSILERANGE, mo.angle, slope)
+         mo.angle = Compat.as_u32(saved + ((p_random - p_random) << 20))
+         Collision.line_attack(world, mo, ((p_random % 5) + 1) * 3, game, Defs::MISSILERANGE, mo.angle, slope)
       end
       mo.angle = saved
     end
 
     def call_action(name, mo, world, game)
       pl = game&.player&.mo
+      dbg_log("call_action mo=#{mo.object_id} type=#{mo.type} name=#{name} tic=#{game.leveltime} rng=#{Rng.index}") if @@dbg_trace && @@dbg_tic == game.leveltime
       case name
       when 'Look'
         look(world, mo, pl, game)
@@ -961,9 +1131,9 @@ module Doom
         return if mo.target.nil?
 
         face_target(mo, mo.target)
-        dist = Collision.approx_distance(mo.target.x - mo.x, mo.target.y - mo.y)
-        if dist < Defs::MELEERANGE + mo.radius
+        if check_melee_range(world, mo)
           game.start_sound('claw')
+          # ≡ enemy.py:517-519: imp usa mod=8, mul=3 (caco usa mod=6, mul=10).
           game.damage_mobj(mo.target, mo, ((p_random % 8) + 1) * 3)
         else
           spawn_missile_mt(world, mo, mo.target, Info::MT_TROOPSHOT, game)
@@ -972,24 +1142,23 @@ module Doom
         return if mo.target.nil?
 
         face_target(mo, mo.target)
-        dist = Collision.approx_distance(mo.target.x - mo.x, mo.target.y - mo.y)
-        game.damage_mobj(mo.target, mo, ((p_random % 8) + 1) * 4) if dist < Defs::MELEERANGE + mo.radius
+        game.damage_mobj(mo.target, mo, ((p_random % 10) + 1) * 4) if check_melee_range(world, mo)
       when 'HeadAttack'
         return if mo.target.nil?
 
         face_target(mo, mo.target)
-        dist = Collision.approx_distance(mo.target.x - mo.x, mo.target.y - mo.y)
-        if dist < Defs::MELEERANGE + mo.radius
-          game.damage_mobj(mo.target, mo, ((p_random % 8) + 1) * 10)
+        if check_melee_range(world, mo)
+          # ≡ enemy.py:517-519: caco usa mod=6, mul=10 (imp usa mod=8, mul=3).
+          game.damage_mobj(mo.target, mo, ((p_random % 6) + 1) * 10)
         else
           spawn_missile_mt(world, mo, mo.target, Info::MT_HEADSHOT, game)
         end
       when 'BruisAttack'
         return if mo.target.nil?
 
-        face_target(mo, mo.target)
-        dist = Collision.approx_distance(mo.target.x - mo.x, mo.target.y - mo.y)
-        if dist < Defs::MELEERANGE + mo.radius
+        # ≡ enemy.py:482-489: A_BruisAttack (baron) NAO faz FaceTarget.
+        if check_melee_range(world, mo)
+          game.start_sound('claw')
           game.damage_mobj(mo.target, mo, ((p_random % 8) + 1) * 10)
         else
           spawn_missile_mt(world, mo, mo.target, Info::MT_BRUISERSHOT, game)
@@ -1064,10 +1233,9 @@ module Doom
         return if mo.target.nil?
 
         face_target(mo, mo.target)
-        dist = Collision.approx_distance(mo.target.x - mo.x, mo.target.y - mo.y)
-        if dist < Defs::MELEERANGE + mo.radius
+        if check_melee_range(world, mo)
           game.start_sound('skepch')
-          game.damage_mobj(mo.target, mo, ((p_random % 8) + 1) * 6)
+          game.damage_mobj(mo.target, mo, ((p_random % 10) + 1) * 6)
         end
       when 'SkelMissile'
         return if mo.target.nil?
@@ -1130,6 +1298,8 @@ module Doom
         bfg_spray(world, mo, game)
       when 'PlayerScream'
         game&.start_sound('pldeth')
+      when 'BrainExplode'
+        # ≡ enemy.py:1430-1431: no-op
       end
     end
   end

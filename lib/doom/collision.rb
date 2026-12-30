@@ -37,7 +37,18 @@ module Doom
   module Collision
     INT_MAX = 0x7FFFFFFF
 
+    # ≡ collision.py:154,189-190: P_BulletSlope guarda o slope num global que o
+    # PathTraverse pode clobberar (InterceptsOverrun); P_GunShot o rele cada pellet.
+    class << self
+      attr_accessor :bulletslope
+    end
+    self.bulletslope = 0
+
     module_function
+
+    def get_bulletslope
+      bulletslope
+    end
 
     def point_on_line_side(x, y, line)
       if line.dx.zero?
@@ -119,6 +130,7 @@ module Doom
     end
 
     def set_thing_position(world, thing)
+      thing.subsector = world.point_in_subsector(thing.x, thing.y)
       links = world.blocklinks
       thing.bnext = nil
       thing.bprev = nil
@@ -175,10 +187,13 @@ module Doom
       return true if (other.flags & (Defs::MF_SOLID | Defs::MF_SPECIAL | Defs::MF_SHOOTABLE)).zero?
 
       blockdist = other.radius + thing.radius
-      return true if (other.x - thing.tmx).abs >= blockdist || (other.y - thing.tmy).abs >= blockdist
+      # ≡ collision.py:336: compara com _tmx/_tmy (posicao de teste), nao tmx/tmy.
+      return true if (other.x - thing.tmx_test).abs >= blockdist || (other.y - thing.tmy_test).abs >= blockdist
       return true if other.equal?(thing)
       if (thing.flags & Defs::MF_SKULLFLY) != 0
-        dmg = ((Rng.p_random % 8) + 1) * thing.damage
+        # ≡ collision.py:346-347: base = MOBJINFO[tm.type][MI_DAMAGE] (não thing.damage).
+        base = Info::MOBJINFO[thing.type][Info::MI_DAMAGE]
+        dmg = ((Rng.p_random % 8) + 1) * base
         game&.damage_mobj(other, thing, dmg, thing)
         thing.flags &= ~Defs::MF_SKULLFLY
         thing.momx = thing.momy = thing.momz = 0
@@ -186,14 +201,20 @@ module Doom
         return false
       end
       if (thing.flags & Defs::MF_MISSILE) != 0
+        # ≡ collision.py:354-376: Z overlap, then damage here (not in P_ExplodeMissile).
+        return true if thing.z > other.z + other.height
+        return true if thing.z + thing.height < other.z
+
         target = thing.target
         if target && same_species(target, other)
           return true if other.equal?(target)
           return false if other.type != Info::MT_PLAYER
         end
         return (other.flags & Defs::MF_SOLID).zero? if (other.flags & Defs::MF_SHOOTABLE).zero?
-        return true unless Enemy.missile_reaches(thing, other, thing.tmx, thing.tmy, thing.z)
-
+        if game
+          base = thing.damage.zero? ? Info::MOBJINFO[thing.type][Info::MI_DAMAGE] : thing.damage
+          game.damage_mobj(other, thing.target, ((Rng.p_random % 8) + 1) * base, thing)
+        end
         return false
       end
       if (other.flags & Defs::MF_SPECIAL) != 0
@@ -238,8 +259,9 @@ module Doom
 
     def check_position(world, thing, x, y, game = nil)
       chk = MoveCheck.new
-      thing.tmx = x
-      thing.tmy = y
+      # ≡ collision.py:487: fill separate _tmx/_tmy fields (not thing.tmx/tmy).
+      thing.tmx_test = x
+      thing.tmy_test = y
       radius = thing.radius
       bbox = chk.bbox
       bbox[Defs::BOXTOP] = y + radius
@@ -327,20 +349,14 @@ module Doom
       thing.x = x
       thing.y = y
       set_thing_position(world, thing)
-      cross = game || world.specials
-      if cross && (thing.flags & (Defs::MF_TELEPORT | Defs::MF_NOCLIP)).zero?
+      # ≡ collision.py:554-559: so ha cross_special quando game e conhecido.
+      if game && (thing.flags & (Defs::MF_TELEPORT | Defs::MF_NOCLIP)).zero?
         chk.spechit.reverse_each do |ln|
           next if ln.special.zero?
 
           side = point_on_line_side(thing.x, thing.y, ln)
           oldside = point_on_line_side(oldx, oldy, ln)
-          if side != oldside
-            if game
-              game.cross_special(ln, oldside, thing)
-            else
-              world.specials.cross_special(ln, oldside, thing)
-            end
-          end
+          game.cross_special(ln, oldside, thing) if side != oldside
         end
       end
       true
@@ -360,28 +376,56 @@ module Doom
       thing.ceilingz - thing.floorz >= thing.height
     end
 
-    def change_sector(world, sector, crush)
+    def change_sector(world, sector, crush, game = nil)
       nofit = false
-      world.mobjs.each do |thing|
-        next unless world.point_in_subsector(thing.x, thing.y).sector.equal?(sector)
-        next if thing_height_clip(world, thing)
+      leveltime = game ? game.leveltime : 0
+      seen = {}
+      bb = sector.blockbox || [0, 0, 0, 0]
+      xl = bb[Defs::BOXLEFT]
+      xh = bb[Defs::BOXRIGHT]
+      yl = bb[Defs::BOXBOTTOM]
+      yh = bb[Defs::BOXTOP]
+
+      pit = lambda do |thing|
+        tid = thing.object_id
+        next true if seen[tid]
+
+        seen[tid] = true
+        next true if thing_height_clip(world, thing)
 
         if thing.health <= 0
+          Thinker.set_mobj_state(thing, Info::S_GIBS, world, game) if game
           thing.flags &= ~Defs::MF_SOLID
           thing.height = 0
-          next
+          thing.radius = 0
+          next true
         end
-        next if (thing.flags & Defs::MF_SHOOTABLE).zero?
+        if (thing.flags & Defs::MF_DROPPED) != 0
+          Thinker.remove_mobj(world, thing)
+          next true
+        end
+        next true if (thing.flags & Defs::MF_SHOOTABLE).zero?
 
         nofit = true
-        next unless crush
-
-        thing.health -= 10
-        thing.player.health = thing.health if thing.player
-        if thing.health <= 0
-          thing.flags &= ~Defs::MF_SOLID
-          thing.height = 0
+        if crush && game && (leveltime & 3) == 0
+          game.damage_mobj(thing, nil, 10)
+          blood = Thinker.spawn_mobj(world, thing.x, thing.y,
+                                     thing.z + thing.height / 2,
+                                     Info::MT_BLOOD, game)
+          blood.momx = (Rng.p_random - Rng.p_random) * 4096
+          blood.momy = (Rng.p_random - Rng.p_random) * 4096
         end
+        true
+      end
+
+      bx = xl
+      while bx <= xh
+        by = yl
+        while by <= yh
+          block_things(world, bx, by, &pit)
+          by += 1
+        end
+        bx += 1
       end
       nofit
     end
@@ -751,7 +795,8 @@ module Doom
     end
 
     def bullet_slope(world, source)
-      missile_aim(world, source)[:slope]
+      # ≡ collision.py:994-998: guarda no global que P_GunShot rele a cada pellet.
+      self.bulletslope = missile_aim(world, source)[:slope]
     end
 
     def aim_slope(world, source, angle, attackrange)
@@ -867,35 +912,149 @@ module Doom
       (t * Defs::FRACUNIT).to_i
     end
 
+    def sight_side(x, y, lx, ly, ldx, ldy)
+      # ≡ collision.py:1145-1173: P_DivlineSide. 2 = on the line.
+      # A ordem dos testes importa: ldx == 0 primeiro (≡ collision.py:1152).
+      if ldx.zero?
+        return 2 if x == lx
+        return x <= lx ? (ldy > 0 ? 1 : 0) : (ldy < 0 ? 1 : 0)
+      end
+      if ldy.zero?
+        return 2 if y == ly
+        return y <= ly ? (ldx < 0 ? 1 : 0) : (ldx > 0 ? 1 : 0)
+      end
+      # Harbour: dx := x - node:x; left := Shar(node:dy,16) * Shar(dx,16) — no as_i32.
+      dx = (x - lx) >> Defs::FRACBITS
+      dy = (y - ly) >> Defs::FRACBITS
+      left = (ldy >> Defs::FRACBITS) * dx
+      right = dy * (ldx >> Defs::FRACBITS)
+      return 0 if right < left
+      return 2 if left == right
+      1
+    end
+
+    def cross_sight_subsector(world, num, st)
+      # ≡ collision.py:1176-1227: P_CrossSubsector for a sight trace.
+      num = 0 if num.negative? || num >= world.subsectors.length
+      sub = world.subsectors[num]
+      n_seg = sub.firstline
+      sub.numlines.times do
+         seg = n_seg < world.segs.length ? world.segs[n_seg] : nil
+         n_seg += 1
+         line = seg&.linedef
+         next if seg.nil? || line.nil? || line.v1.nil? || line.v2.nil?
+         next if line.validcount == world.validcount
+         line.validcount = world.validcount
+         s1 = sight_side(line.v1.x, line.v1.y, st[:x], st[:y], st[:dx], st[:dy])
+         s2 = sight_side(line.v2.x, line.v2.y, st[:x], st[:y], st[:dx], st[:dy])
+         next if s1 == s2
+         ldx = Compat.as_i32(line.v2.x - line.v1.x)
+         ldy = Compat.as_i32(line.v2.y - line.v1.y)
+         s1 = sight_side(st[:x], st[:y], line.v1.x, line.v1.y, ldx, ldy)
+         s2 = sight_side(st[:t2x], st[:t2y], line.v1.x, line.v1.y, ldx, ldy)
+         next if s1 == s2
+         if line.backsector.nil? || (line.flags & Defs::ML_TWOSIDED).zero?
+            return false
+         end
+         front = seg.frontsector
+         back = seg.backsector
+         if front.nil? || back.nil?
+            return false
+         end
+         if front.floorheight == back.floorheight && front.ceilingheight == back.ceilingheight
+            next
+         end
+         opentop = [front.ceilingheight, back.ceilingheight].min
+         openbottom = [front.floorheight, back.floorheight].max
+         if openbottom >= opentop
+            return false
+         end
+         frac = intercept_vector(div_vec(st[:x], st[:y], st[:dx], st[:dy]), div_vec(line.v1.x, line.v1.y, ldx, ldy))
+         if front.floorheight != back.floorheight
+            slope = Compat.fixed_div(openbottom - st[:z], frac)
+            st[:bottom] = slope if slope > st[:bottom]
+         end
+         if front.ceilingheight != back.ceilingheight
+            slope = Compat.fixed_div(opentop - st[:z], frac)
+            st[:top] = slope if slope < st[:top]
+         end
+         return false if st[:top] <= st[:bottom]
+      end
+      true
+    end
+
+    def cross_sight_bsp(world, bspnum, st)
+      # ≡ collision.py:1230-1247: P_CrossBSPNode for a sight trace.
+      if (bspnum & Defs::NF_SUBSECTOR) != 0 || bspnum.negative?
+         return cross_sight_subsector(world, 0, st) if (bspnum & 0xFFFF) == 0xFFFF
+         return cross_sight_subsector(world, bspnum & 0x7FFF, st)
+      end
+      return true if bspnum >= world.nodes.length
+      node = world.nodes[bspnum]
+      side = sight_side(st[:x], st[:y], node.x, node.y, node.dx, node.dy)
+      side = 0 if side == 2
+      return false unless cross_sight_bsp(world, node.children[side], st)
+      other = sight_side(st[:t2x], st[:t2y], node.x, node.y, node.dx, node.dy)
+      return true if side == other
+      cross_sight_bsp(world, node.children[side ^ 1], st)
+    end
+
+    Div = Struct.new(:x, :y, :dx, :dy, keyword_init: false)
+
+    def div_vec(x, y, dx, dy)
+      # ≡ collision.py:563-570 _Div: struct com atributos para intercept_vector.
+      Div.new(x, y, dx, dy)
+    end
+
     def check_sight(world, t1, t2)
-      s1 = world.point_in_subsector(t1.x, t1.y).sector
-      s2 = world.point_in_subsector(t2.x, t2.y).sector
+      # ≡ collision.py:1250-1279: REJECT, then BSP with a closing vertical window.
+      # Harbour/vanilla: cached mobj subsector (not a fresh point query).
+      s1 = (t1.subsector || world.point_in_subsector(t1.x, t1.y)).sector
+      s2 = (t2.subsector || world.point_in_subsector(t2.x, t2.y)).sector
       nsec = world.sectors.length
       rej = world.rejectmatrix
+      if Enemy.dbg_trace? && Enemy.dbg_tic == 81 && (t1.type == 1 || t1.type == 11)
+         pnum_dbg = s1.i_sector * nsec + s2.i_sector
+         bytenum_dbg = pnum_dbg >> 3
+         bitnum_dbg = 1 << (pnum_dbg & 7)
+         byte_dbg = bytenum_dbg < rej.bytesize ? rej.getbyte(bytenum_dbg) : -1
+         $stderr.puts "SIGHT mo=#{t1.object_id} type=#{t1.type} x=#{t1.x} y=#{t1.y} z=#{t1.z} h=#{t1.height} sub=#{!t1.subsector.nil?} | s1=#{s1.i_sector} s2=#{s2.i_sector} nsec=#{nsec} rejlen=#{rej.bytesize} pnum=#{pnum_dbg} bytenum=#{bytenum_dbg} bitnum=#{bitnum_dbg} byte=#{byte_dbg} reject=#{bytenum_dbg < rej.bytesize && (byte_dbg & bitnum_dbg) != 0} numnodes=#{world.numnodes}"
+      end
       if nsec.positive? && rej && !rej.empty?
         pnum = s1.i_sector * nsec + s2.i_sector
         bytenum = pnum >> 3
         bitnum = 1 << (pnum & 7)
         return false if bytenum < rej.bytesize && (rej.getbyte(bytenum) & bitnum) != 0
       end
-      return true if s1.equal?(s2)
-
-      world.lines.each do |ln|
-        if ln.backsector
-          opentop, openbottom, = line_opening(ln)
-          next if (opentop - openbottom).positive?
-        end
-        frac = intercept_frac(t1.x, t1.y, t2.x, t2.y, ln)
-        return false if frac && Defs::FRACUNIT / 64 < frac && frac < Defs::FRACUNIT - Defs::FRACUNIT / 64
+      eye = t1.z + t1.height - (t1.height >> 2)
+      st = {
+         top: (t2.z + t2.height) - eye,
+         bottom: t2.z - eye,
+         z: eye,
+         x: t1.x,
+         y: t1.y,
+         # Harbour strace.dx/dy: no int32 wrap (HB_MAXINT).
+         dx: t2.x - t1.x,
+         dy: t2.y - t1.y,
+         t2x: t2.x,
+         t2y: t2.y
+      }
+      world.validcount += 1
+      res = world.numnodes.zero? ? cross_sight_subsector(world, 0, st) : cross_sight_bsp(world, world.numnodes - 1, st)
+      if Enemy.dbg_trace? && Enemy.dbg_tic == 81 && (t1.type == 1 || t1.type == 11)
+         $stderr.puts "SIGHTRES mo=#{t1.object_id} type=#{t1.type} top=#{st[:top]} bottom=#{st[:bottom]} z=#{st[:z]} dx=#{st[:dx]} dy=#{st[:dy]} -> #{res}"
       end
-      true
+      res
     end
 
     def approx_distance(dx, dy)
-      dx = dx.abs
-      dy = dy.abs
-      dx, dy = dy, dx if dx < dy
-      dx + dy / 2
+      # ≡ collision.py:1353-1358: dx+dy-(min>>1), não dx+dy//2.
+      dx = Compat.as_i32(dx.abs)
+      dy = Compat.as_i32(dy.abs)
+      if dx < dy
+        return dx + dy - (dx >> 1)
+      end
+      dx + dy - (dy >> 1)
     end
 
     def angle_to(x1, y1, x2, y2)
@@ -929,6 +1088,59 @@ module Doom
 
     def slope_div(num, den)
       Tables.slope_div(num, den)
+    end
+
+    # ≡ collision.py:432-446: PIT_StompThing — crush shootables; monsters fail if destination is occupied (except MAP30).
+    def pit_stomp_thing(world, tm, other, game)
+      return true if (other.flags & Defs::MF_SHOOTABLE).zero?
+
+      blockdist = other.radius + tm.radius
+      return true if (other.x - tm.tmx).abs >= blockdist || (other.y - tm.tmy).abs >= blockdist
+      return true if other.equal?(tm)
+
+      mapn = game&.mapn || 0
+      return false if tm.player.nil? && mapn != 30
+
+      game&.damage_mobj(other, tm, 10000, tm)
+      true
+    end
+
+    # ≡ collision.py:449-481: P_TeleportMove — stomp shootables, then place without line checks.
+    def teleport_move(world, thing, x, y, game = nil)
+      thing.tmx = x
+      thing.tmy = y
+      r = thing.radius
+      bbox = [x - r, x + r, y - r, y + r]
+      sub = world.point_in_subsector(x, y)
+      tmfloorz = sub.sector.floorheight
+      tmceilingz = sub.sector.ceilingheight
+      world.validcount += 1
+      links = world.blocklinks
+      if links && !links.empty?
+        orgx = world.bmaporgx
+        orgy = world.bmaporgy
+        xl = Compat.shar(bbox[Defs::BOXLEFT] - orgx - Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+        xh = Compat.shar(bbox[Defs::BOXRIGHT] - orgx + Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+        yl = Compat.shar(bbox[Defs::BOXBOTTOM] - orgy - Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+        yh = Compat.shar(bbox[Defs::BOXTOP] - orgy + Defs::MAXRADIUS, Defs::MAPBLOCKSHIFT)
+        bx = xl
+        while bx <= xh
+          by = yl
+          while by <= yh
+            return false unless block_things(world, bx, by) { |th| pit_stomp_thing(world, thing, th, game) }
+
+            by += 1
+          end
+          bx += 1
+        end
+      end
+      unset_thing_position(world, thing)
+      thing.floorz = tmfloorz
+      thing.ceilingz = tmceilingz
+      thing.x = x
+      thing.y = y
+      set_thing_position(world, thing)
+      true
     end
   end
 end

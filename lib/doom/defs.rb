@@ -163,6 +163,7 @@ module Doom
     BT_CHANGE = 4
     BT_WEAPONMASK = 8 + 16 + 32
     BT_WEAPONSHIFT = 3
+    BT_SPECIAL = 128
 
     PST_LIVE = 0
     PST_DEAD = 1
@@ -218,12 +219,16 @@ module Doom
     VLD_BLAZEOPEN = 6
     VLD_BLAZECLOSE = 7
 
-    PLAT_DOWN = 0
-    PLAT_UP = 1
+    # ≡ defs.py:222-232: Harbour/vanilla plat_e e plattype_e.
+    PLAT_UP = 0
+    PLAT_DOWN = 1
     PLAT_WAITING = 2
-    PLAT_DWUS = 0
-    PLAT_PERPETUAL = 1
-    PLAT_BLAZEDWUS = 2
+    PLAT_IN_STASIS = 3
+    PLAT_PERPETUAL = 0
+    PLAT_DWUS = 1
+    PLAT_RAISEANDCHANGE = 2
+    PLAT_RAISETONEARESTANDCHANGE = 3
+    PLAT_BLAZEDWUS = 4
 
     TICRATE = 35
     INVERSECOLORMAP = 32

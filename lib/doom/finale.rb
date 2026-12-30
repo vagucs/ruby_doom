@@ -241,11 +241,11 @@ module Doom
       @commercial = wad.check_num_for_name('MAP01') >= 0
       if @commercial
         @flat, @text = FinaleText::DOOM2.fetch(mapn, ['SLIME16', FinaleText::C1])
-        sound.change_music('read_m', true)
+        sound&.change_music('read_m', true)
       else
         @text = { 1 => FinaleText::E1, 2 => FinaleText::E2, 3 => FinaleText::E3, 4 => FinaleText::E4 }.fetch(episode, FinaleText::E1)
         @flat = { 1 => 'FLOOR4_8', 2 => 'SFLR6_1', 3 => 'MFLR8_4', 4 => 'MFLR8_3' }.fetch(episode, 'FLOOR4_8')
-        sound.change_music('victor', true)
+        sound&.change_music('victor', true)
       end
       @flat_lump = load_lump(@flat)
       @art = load_art
@@ -285,7 +285,7 @@ module Doom
         @stage = FinaleText::STAGE_ART
         @count = 0
         @force_wipe = true
-        @sound.change_music('bunny', true) if @episode == 3
+        @sound&.change_music('bunny', true) if @episode == 3
       elsif @stage == FinaleText::STAGE_ART
         wait = @pfub1 && @pfub2 ? 1130 : 10
         return unless skip && @count > wait
@@ -355,7 +355,7 @@ module Doom
       @castframes = 0
       @castonmelee = 0
       @castattacking = false
-      @sound.change_music('evil', true)
+      @sound&.change_music('evil', true)
     end
 
     def cast_info
@@ -386,7 +386,7 @@ module Doom
           @caststate = state[4]
           @castframes += 1
           sfx = FinaleText::CAST_SFX[@caststate]
-          @sound.play(sfx) if sfx
+          @sound&.play(sfx) if sfx
         end
       end
       if @castframes == 12
@@ -440,7 +440,7 @@ module Doom
 
       stage = @count < 1180 ? 0 : [6, (@count - 1180) / 5].min
       if stage > @last_bunny
-        @sound.play('pistol')
+        @sound&.play('pistol')
         @last_bunny = stage
       end
       patch = load_lump("END#{stage}")
