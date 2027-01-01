@@ -79,7 +79,7 @@ run.bat -fps
 run.bat -iwad ..\DOOM1.WAD
 ```
 
-`-iwad` escolhe o arquivo. Um caminho solto terminado em `.wad` também serve. `-warp` pula o título e abre o mapa. `-fps` mostra os quadros por segundo no canto superior direito. F11 liga e desliga esse contador. A busca começa em `DOOMWADDIR` ou `DOOMWADPATH`, e segue por esta pasta e pelas pastas acima. `lib/SDL2.dll` é a biblioteca de 64 bits que a gem `ffi` carrega.
+`-iwad` escolhe o arquivo. Um caminho solto terminado em `.wad` também serve. `-warp` pula o título e abre o mapa. `-fps` mostra os quadros do último segundo e a média no canto superior direito. F11 liga e desliga esse contador. A busca começa em `DOOMWADDIR` ou `DOOMWADPATH`, e segue por esta pasta e pelas pastas acima. `lib/SDL2.dll` é a biblioteca de 64 bits que a gem `ffi` carrega.
 
 O `run.bat` abre o Ruby com `--yjit`, que deixa o desenho bem mais rápido.
 

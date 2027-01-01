@@ -53,49 +53,6 @@ module Doom
     raise "negativo #{Compat.fixed_mul(-65536, 2)}" unless Compat.fixed_mul(-65536, 2) == -2
   end
 
-  # Int(x/65536) truncando em direcao a zero (nao e o / do Ruby, que arredonda
-  # para baixo), igual a Game._map_unit do python_doom.
-  def map_unit(v)
-    v = v.to_i
-    v.negative? ? -((-v) / 65536) : v / 65536
-  end
-
-  # Log de sincronizacao: mesmos campos do python_doom/oracle/<demo>.log, para
-  # comparacao offline com os demais ports.
-  def sync_log_open(path)
-    return if path.nil? || path.empty?
-
-    dir = File.dirname(path)
-    Dir.mkdir(dir) unless Dir.exist?(dir)
-    File.open(path, 'w').close
-    @sync_log_path = path
-  end
-
-  def sync_log_line(leveltime, player, world)
-    return if @sync_log_path.nil?
-
-    mo = player&.mo
-    return if mo.nil? || world.nil?
-
-    n = 0
-    sx = 0
-    world.mobjs.each do |m|
-      next if ((m.flags & Defs::MF_COUNTKILL).zero? || m.health <= 0)
-
-      n += 1
-      sx += map_unit(m.x)
-    end
-    line = format(
-      "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
-      leveltime, player.health, (player.armorpoints || 0),
-      map_unit(mo.x), map_unit(mo.y), map_unit(mo.z), map_unit(mo.floorz),
-      mo.momx, mo.momy, mo.angle,
-      n, sx, Rng.index,
-      player.readyweapon, player.ammo[Defs::AM_MISL]
-    )
-    File.open(@sync_log_path, 'a') { |fh| fh.write(line) }
-  end
-
   def find_iwad(explicit)
     if explicit
       return explicit if File.file?(explicit)
@@ -120,7 +77,7 @@ module Doom
     opt = {
       iwad: nil, warp: false, episode: 1, mapn: 1, skill: nil, fast: false, respawn: false,
       nomonsters: false, pwads: [], deh: [], nodeh: false, nocheats: false,
-      record: nil, playdemo: nil, timedemo: nil, fps: false, synclog: nil, nosound: false,
+      record: nil, playdemo: nil, timedemo: nil, fps: false, nosound: false,
       nographics: false
     }
     i = 0
@@ -169,9 +126,6 @@ module Doom
         opt[:nosound] = true
       elsif arg.casecmp('-nographics').zero?
         opt[:nographics] = true
-      elsif arg.casecmp('-synclog').zero?
-        i += 1
-        opt[:synclog] = argv[i]
       elsif arg.casecmp('-timedemo').zero?
         i += 1
         opt[:timedemo] = argv[i]
@@ -569,7 +523,6 @@ module Doom
     @nomonsters = opt[:nomonsters]
     path = find_iwad(opt[:iwad])
     puts "IWAD: #{path}"
-    sync_log_open(opt[:synclog])
     wad = Wad.new
     wad.add_file(path)
     opt[:pwads].each do |extra|
@@ -626,6 +579,9 @@ module Doom
     fps_value = 0
     fps_ready = false
     fps_stamp = 0
+    fps_start = 0
+    fps_total = 0
+    fps_avg = 0
     fps_font = {}
     start_level = lambda do |skill, episode, mapn, carry = nil, playback = false|
       puts "entrando no E#{episode}M#{mapn}"
@@ -938,7 +894,6 @@ module Doom
             finish_level.call
             break
           end
-          sync_log_line(leveltime, player, world) if demo_playback
           leveltime += 1
           clock += TIC_MS
           steps += 1
@@ -1030,18 +985,20 @@ module Doom
         video.set_palette(pal.byteslice(index * 768, 768))
       end
       if fps_on
-        fps_stamp = video.ticks if fps_stamp.zero?
+        fps_start = fps_stamp = video.ticks if fps_stamp.zero?
         fps_frames += 1
         gone = (video.ticks - fps_stamp) & 0xFFFFFFFF
         if gone >= 1000
           fps_value = fps_frames
+          fps_total += fps_frames
           fps_frames = 0
           fps_stamp = video.ticks
+          fps_avg = fps_total * 1000 / ((fps_stamp - fps_start) & 0xFFFFFFFF)
           fps_ready = true
         end
         if fps_ready
           shown = shown.dup if shown.equal?(fb)
-          draw_fps(shown, wad, "#{fps_value} FPS", fps_font)
+          draw_fps(shown, wad, "#{fps_value} FPS  #{fps_avg} AVG", fps_font)
         end
       end
       video.present(shown) unless opt[:nographics]

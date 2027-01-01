@@ -44,11 +44,9 @@ module Doom
 
         z = (flags & Defs::MF_SPAWNCEILING) != 0 ? Thinker::ONCEILINGZ : Thinker::ONFLOORZ
         mo = Thinker.spawn_mobj(world, mt.x * Defs::FRACUNIT, mt.y * Defs::FRACUNIT, z, typ, game)
-        $stderr.puts "SPAWN idx=#{world.mobjs.length - 1} type=#{typ} doomed=#{mt.type} rng=#{Rng.index} tics_base=#{mo.tics}" if ENV['DBG_SPAWN']
         if mo.tics.positive?
           r = Rng.p_random
           mo.tics = 1 + (r % mo.tics)
-          $stderr.puts "SPAWN idx=#{world.mobjs.length - 1} type=#{typ} rng=#{Rng.index} tics_base=10 r=#{r} tics_final=#{mo.tics}" if ENV['DBG_SPAWN']
         end
         mo.angle = Compat.as_u32((mt.angle / 45) * 0x20000000)
         mo.spawnpoint = mt
