@@ -18,6 +18,13 @@ module Doom
   INT_MAX = 0x7FFFFFFF
   INT_MIN = -0x7FFFFFFF
 
+  # Cantos de R_CheckBBox, na ordem da caixa: topo, base, esquerda, direita.
+  CHECKCOORD = [
+    [3, 0, 2, 1], [3, 0, 2, 0], [3, 1, 2, 0], nil,
+    [2, 0, 2, 1], nil, [3, 1, 3, 0], nil,
+    [2, 0, 3, 1], [2, 1, 3, 1], [2, 1, 3, 0]
+  ].freeze
+
   class ClipRange
     attr_accessor :first, :last
 
@@ -60,7 +67,7 @@ module Doom
                 :projection, :centerxfrac, :centeryfrac, :viewwidth, :viewheight,
                 :viewwindowx, :viewwindowy, :scaledviewwidth,
                 :ylookup, :columnofs, :detailshift, :drawsegs, :fixedcolormap,
-                :pspritescale, :pspriteiscale, :extralight
+                :pspritescale, :pspriteiscale, :extralight, :scalelight
 
     def initialize(resources)
       Tables.init_tables
@@ -81,6 +88,12 @@ module Doom
       @viewsin = @viewcos = 0
       @extralight = 0
       @fixedcolormap = nil
+      @fixedlevel = nil
+      @spanstart = [0] * Defs::SCREENHEIGHT
+      @cachedheight = [0] * Defs::SCREENHEIGHT
+      @cacheddistance = [0] * Defs::SCREENHEIGHT
+      @cachedxstep = [0] * Defs::SCREENHEIGHT
+      @cachedystep = [0] * Defs::SCREENHEIGHT
       @fb = VVideo.blank
       @basexscale = 0
       @baseyscale = 0
@@ -129,7 +142,9 @@ module Doom
       @viewsin = Tables.fine_sin(@viewangle)
       @viewcos = Tables.fine_cos(@viewangle)
       @extralight = extra_light
-      @fixedcolormap = fixed_index.zero? ? nil : @res.colormap(fixed_index)
+      @fixedlevel = fixed_index.zero? ? nil : fixed_index
+      @fixedcolormap = @fixedlevel && @res.colormap(fixed_index)
+      @cachedheight.fill(0)
       ang = Compat.ushr(Compat.as_u32(@viewangle - Defs::ANG90), Defs::ANGLETOFINESHIFT) & Defs::FINEMASK
       cx = @centerxfrac.zero? ? 1 : @centerxfrac
       @basexscale = Compat.fixed_div(Tables.finesine[(ang + Defs::FINEANGLES / 4) & Defs::FINEMASK], cx)
@@ -140,6 +155,7 @@ module Doom
       @fb = fb
       @visplanes = []
       @drawsegs = []
+      world.validcount += 1
       clear_clip
       if world.nodes.empty?
         subsector(world, 0)
@@ -344,17 +360,68 @@ module Doom
       node = world.nodes[bspnum]
       side = point_on_side(@viewx, @viewy, node)
       render_bsp_node(world, node.children[side])
-      render_bsp_node(world, node.children[side ^ 1])
+      # So desce no lado de tras se a caixa dele aparece na tela.
+      render_bsp_node(world, node.children[side ^ 1]) if check_bbox(node.bbox[side ^ 1])
+    end
+
+    # R_CheckBBox: a caixa [topo, base, esquerda, direita] tem coluna livre?
+    def check_bbox(box)
+      top, bottom, left, right = box
+      boxx = if @viewx <= left then 0
+             elsif @viewx < right then 1
+             else 2
+             end
+      boxy = if @viewy >= top then 0
+             elsif @viewy > bottom then 1
+             else 2
+             end
+      pick = CHECKCOORD[(boxy << 2) + boxx]
+      return true if pick.nil?
+
+      angle1 = Compat.as_u32(point_to_angle(box[pick[0]], box[pick[1]]) - @viewangle)
+      angle2 = Compat.as_u32(point_to_angle(box[pick[2]], box[pick[3]]) - @viewangle)
+      span = Compat.as_u32(angle1 - angle2)
+      return true if span >= Defs::ANG180
+
+      clip2 = Compat.as_u32(2 * @clipangle)
+      tspan = Compat.as_u32(angle1 + @clipangle)
+      if tspan > clip2
+        return false if Compat.as_u32(tspan - clip2) >= span
+
+        angle1 = @clipangle
+      end
+      tspan = Compat.as_u32(@clipangle - angle2)
+      if tspan > clip2
+        return false if Compat.as_u32(tspan - clip2) >= span
+
+        angle2 = Compat.as_u32(-@clipangle)
+      end
+      mask = Defs::FINEANGLES / 2 - 1
+      x1 = @viewangletox[(Compat.as_u32(angle1 + Defs::ANG90) >> Defs::ANGLETOFINESHIFT) & mask]
+      x2 = @viewangletox[(Compat.as_u32(angle2 + Defs::ANG90) >> Defs::ANGLETOFINESHIFT) & mask]
+      return false if x1 == x2
+
+      x2 -= 1
+      start = 0
+      start += 1 while @solidsegs[start].last < x2
+      !(x1 >= @solidsegs[start].first && x2 <= @solidsegs[start].last)
     end
 
     def subsector(world, num)
       sub = world.subsectors[num]
-      @frontsector = sub.sector
-      light = (@frontsector.lightlevel >> 4) + @extralight
+      front = @frontsector = sub.sector
+      # Marca o setor visto neste quadro: os sprites so saem dos setores marcados.
+      front.validcount = world.validcount
+      light = (front.lightlevel >> 4) + @extralight
       light = light.clamp(0, Defs::LIGHTLEVELS - 1)
       @walllights = @scalelight[light]
-      @floorplane = find_plane(@frontsector.floorheight, @frontsector.floorpic, @frontsector.lightlevel)
-      @ceilingplane = find_plane(@frontsector.ceilingheight, @frontsector.ceilingpic, @frontsector.lightlevel)
+      # Sem plano do lado errado dos olhos.
+      @floorplane = if front.floorheight < @viewz
+                      find_plane(front.floorheight, front.floorpic, front.lightlevel)
+                    end
+      @ceilingplane = if front.ceilingheight > @viewz || front.ceilingpic == @res.skyflatnum
+                        find_plane(front.ceilingheight, front.ceilingpic, front.lightlevel)
+                      end
       line = sub.firstline
       sub.numlines.times do
         add_line(world.segs[line])
@@ -493,7 +560,9 @@ module Doom
       @rw_scale = scale_from_global_angle(Compat.as_u32(@viewangle + @xtoviewangle[start]))
       if stop > start
         scale2 = scale_from_global_angle(Compat.as_u32(@viewangle + @xtoviewangle[stop]))
-        @rw_scalestep = (scale2 - @rw_scale) / (stop - start)
+        # Trunca para zero, como no C; o / do Ruby arredonda para baixo.
+        diff = scale2 - @rw_scale
+        @rw_scalestep = diff.negative? ? -(-diff / (stop - start)) : diff / (stop - start)
       else
         @rw_scalestep = 0
       end
@@ -556,8 +625,8 @@ module Doom
       if @frontsector.ceilingheight <= @viewz && @frontsector.ceilingpic != @res.skyflatnum
         @markceiling = false
       end
-      @ceilingplane = check_plane(@ceilingplane, start, stop) if @markceiling
-      @floorplane = check_plane(@floorplane, start, stop) if @markfloor
+      @ceilingplane = check_plane(@ceilingplane, start, stop) if @markceiling && @ceilingplane
+      @floorplane = check_plane(@floorplane, start, stop) if @markfloor && @floorplane
       @worldtop >>= 4
       @worldbottom >>= 4
       @topstep = -Compat.fixed_mul(@rw_scalestep, @worldtop)
@@ -616,13 +685,16 @@ module Doom
         if @backsector.ceilingheight <= @frontsector.floorheight
           ds.silhouette |= Defs::SIL_BOTTOM
           ds.bsilheight = INT_MAX
+          # Porta fechada: nada atras dela aparece.
+          bottomclip = [-1] * (stop - start + 1)
         end
         if @backsector.floorheight >= @frontsector.ceilingheight
           ds.silhouette |= Defs::SIL_TOP
           ds.tsilheight = INT_MIN
+          topclip = [@viewheight] * (stop - start + 1)
         end
-        ds.sprtopclip = @ceilingclip[start..stop].dup
-        ds.sprbottomclip = @floorclip[start..stop].dup
+        ds.sprtopclip = topclip || @ceilingclip[start..stop]
+        ds.sprbottomclip = bottomclip || @floorclip[start..stop]
         if @maskedtexture
           if (ds.silhouette & Defs::SIL_TOP).zero?
             ds.silhouette |= Defs::SIL_TOP
@@ -649,128 +721,146 @@ module Doom
     end
 
     def render_seg_loop
-      texturecolumn = 0
-      while @rw_x < @rw_stopx
-        yl = Compat.shar(@topfrac + HEIGHTUNIT - 1, HEIGHTBITS)
-        yl = @ceilingclip[@rw_x] + 1 if yl < @ceilingclip[@rw_x] + 1
-        if @markceiling && @ceilingplane
-          top = @ceilingclip[@rw_x] + 1
-          bottom = yl - 1
-          bottom = @floorclip[@rw_x] - 1 if bottom >= @floorclip[@rw_x]
-          if top <= bottom
-            @ceilingplane.top[@rw_x] = top
-            @ceilingplane.bottom[@rw_x] = bottom
+      # Roda uma vez por coluna da tela: os campos ficam em variaveis locais.
+      x = @rw_x
+      stopx = @rw_stopx
+      start = @rw_start
+      scale = @rw_scale
+      scalestep = @rw_scalestep
+      topfrac = @topfrac
+      topstep = @topstep
+      bottomfrac = @bottomfrac
+      bottomstep = @bottomstep
+      midtex = tex?(@midtexture) ? @midtexture : nil
+      toptex = tex?(@toptexture) ? @toptexture : nil
+      bottomtex = tex?(@bottomtexture) ? @bottomtexture : nil
+      pixhigh = @pixhigh
+      pixhighstep = @pixhighstep
+      pixlow = @pixlow
+      pixlowstep = @pixlowstep
+      cclip = @ceilingclip
+      fclip = @floorclip
+      markceiling = @markceiling
+      markfloor = @markfloor
+      if markceiling && @ceilingplane
+        ctop = @ceilingplane.top
+        cbottom = @ceilingplane.bottom
+      end
+      if markfloor && @floorplane
+        ftop = @floorplane.top
+        fbottom = @floorplane.bottom
+      end
+      textured = @segtextured
+      center = @rw_centerangle
+      offset = @rw_offset
+      distance = @rw_distance
+      xtoview = @xtoviewangle
+      tangent = Tables.finetangent
+      walllights = @walllights
+      fixed = @fixedcolormap
+      res = @res
+      masked = @maskedtexture ? @maskedtexturecol : nil
+      viewheight = @viewheight
+      column = iscale = 0
+      cm = nil
+      while x < stopx
+        cc = cclip[x]
+        fc = fclip[x]
+        yl = (topfrac + HEIGHTUNIT - 1) >> HEIGHTBITS
+        yl = cc + 1 if yl <= cc
+        if ctop
+          bottom = yl <= fc ? yl - 1 : fc - 1
+          if cc < bottom
+            ctop[x] = cc + 1
+            cbottom[x] = bottom
           end
         end
-        yh = Compat.shar(@bottomfrac, HEIGHTBITS)
-        yh = @floorclip[@rw_x] - 1 if yh >= @floorclip[@rw_x]
-        if @markfloor && @floorplane
-          top = yh + 1
-          bottom = @floorclip[@rw_x] - 1
-          top = @ceilingclip[@rw_x] + 1 if top <= @ceilingclip[@rw_x]
-          if top <= bottom
-            @floorplane.top[@rw_x] = top
-            @floorplane.bottom[@rw_x] = bottom
+        yh = bottomfrac >> HEIGHTBITS
+        yh = fc - 1 if yh >= fc
+        if ftop
+          top = yh >= cc ? yh + 1 : cc + 1
+          if top < fc
+            ftop[x] = top
+            fbottom[x] = fc - 1
           end
         end
-        if @segtextured
-          angle = Compat.ushr(Compat.as_u32(@rw_centerangle + @xtoviewangle[@rw_x]), Defs::ANGLETOFINESHIFT)
-          tanv = Tables.finetangent[angle & (Defs::FINEANGLES / 2 - 1)]
-          texturecolumn = Compat.shar(@rw_offset - Compat.fixed_mul(tanv, @rw_distance), Defs::FRACBITS)
-          index = Compat.ushr(@rw_scale, Defs::LIGHTSCALESHIFT)
+        if textured
+          tanv = tangent[((center + xtoview[x]) >> Defs::ANGLETOFINESHIFT) & (Defs::FINEANGLES / 2 - 1)]
+          column = (offset - Compat.fixed_mul(tanv, distance)) >> Defs::FRACBITS
+          index = (scale & 0xFFFFFFFF) >> Defs::LIGHTSCALESHIFT
           index = Defs::MAXLIGHTSCALE - 1 if index >= Defs::MAXLIGHTSCALE
-          @dc_colormap = @fixedcolormap || @res.colormap(@walllights[index])
-          @dc_x = @rw_x
-          @dc_iscale = @rw_scale.zero? ? 0 : 0xFFFFFFFF / @rw_scale
+          cm = fixed || res.colormap(walllights[index])
+          iscale = scale.zero? ? 0 : 0xFFFFFFFF / scale
         end
-        if tex?(@midtexture)
-          @dc_yl = yl
-          @dc_yh = yh
-          @dc_texturemid = @rw_midtexturemid
-          @dc_source = @res.get_column(@midtexture, texturecolumn)
-          draw_column
-          @ceilingclip[@rw_x] = @viewheight
-          @floorclip[@rw_x] = -1
+        if midtex
+          put_column(x, yl, yh, @rw_midtexturemid, iscale, res.get_column(midtex, column), cm) if yl <= yh
+          cclip[x] = viewheight
+          fclip[x] = -1
         else
-          if tex?(@toptexture)
-            mid = Compat.shar(@pixhigh, HEIGHTBITS)
-            @pixhigh += @pixhighstep
-            mid = @floorclip[@rw_x] - 1 if mid >= @floorclip[@rw_x]
+          if toptex
+            mid = pixhigh >> HEIGHTBITS
+            pixhigh += pixhighstep
+            mid = fc - 1 if mid >= fc
             if mid >= yl
-              @dc_yl = yl
-              @dc_yh = mid
-              @dc_texturemid = @rw_toptexturemid
-              @dc_source = @res.get_column(@toptexture, texturecolumn)
-              draw_column
-              @ceilingclip[@rw_x] = mid
+              put_column(x, yl, mid, @rw_toptexturemid, iscale, res.get_column(toptex, column), cm)
+              cc = mid
             else
-              @ceilingclip[@rw_x] = yl - 1
+              cc = yl - 1
             end
-          elsif @markceiling
-            @ceilingclip[@rw_x] = yl - 1
+            cclip[x] = cc
+          elsif markceiling
+            cclip[x] = cc = yl - 1
           end
-          if tex?(@bottomtexture)
-            mid = Compat.shar(@pixlow + HEIGHTUNIT - 1, HEIGHTBITS)
-            @pixlow += @pixlowstep
-            mid = @ceilingclip[@rw_x] + 1 if mid <= @ceilingclip[@rw_x]
+          if bottomtex
+            mid = (pixlow + HEIGHTUNIT - 1) >> HEIGHTBITS
+            pixlow += pixlowstep
+            mid = cc + 1 if mid <= cc
             if mid <= yh
-              @dc_yl = mid
-              @dc_yh = yh
-              @dc_texturemid = @rw_bottomtexturemid
-              @dc_source = @res.get_column(@bottomtexture, texturecolumn)
-              draw_column
-              @floorclip[@rw_x] = mid
+              put_column(x, mid, yh, @rw_bottomtexturemid, iscale, res.get_column(bottomtex, column), cm)
+              fclip[x] = mid
             else
-              @floorclip[@rw_x] = yh + 1
+              fclip[x] = yh + 1
             end
-          elsif @markfloor
-            @floorclip[@rw_x] = yh + 1
+          elsif markfloor
+            fclip[x] = yh + 1
           end
-          if @maskedtexture && @maskedtexturecol
-            @maskedtexturecol[@rw_x - @rw_start] = texturecolumn
-          end
+          masked[x - start] = column if masked
         end
-        @rw_scale += @rw_scalestep
-        @topfrac += @topstep
-        @bottomfrac += @bottomstep
-        @rw_x += 1
+        scale += scalestep
+        topfrac += topstep
+        bottomfrac += bottomstep
+        x += 1
+      end
+    end
+
+    # R_DrawColumn / R_DrawColumnLow. src tem sempre 128 bytes e cm, 256.
+    def put_column(x, yl, yh, texturemid, step, src, cm)
+      fb = @fb
+      count = yh - yl + 1
+      frac = (texturemid + (yl - @centery) * step) & 0x7FFFFF
+      if @detailshift.zero?
+        dest = @ylookup[yl] + @columnofs[x]
+        while count.positive?
+          fb.setbyte(dest, cm.getbyte(src.getbyte((frac >> 16) & 127)))
+          dest += Defs::SCREENWIDTH
+          frac += step
+          count -= 1
+        end
+      else
+        dest = @ylookup[yl] + @columnofs[x << 1]
+        while count.positive?
+          val = cm.getbyte(src.getbyte((frac >> 16) & 127))
+          fb.setbyte(dest, val)
+          fb.setbyte(dest + 1, val)
+          dest += Defs::SCREENWIDTH
+          frac += step
+          count -= 1
+        end
       end
     end
 
     def draw_column
-      count = @dc_yh - @dc_yl
-      return if count.negative? || @dc_x.negative? || @dc_x >= @viewwidth
-
-      yl = @dc_yl.clamp(0, Defs::SCREENHEIGHT - 1)
-      if @detailshift == 1
-        x = @dc_x << 1
-        return if x.negative? || x + 1 >= Defs::SCREENWIDTH
-
-        dest = @ylookup[yl] + @columnofs[x]
-        wide = true
-      else
-        dest = @ylookup[yl] + @columnofs[@dc_x]
-        wide = false
-      end
-      fracstep = @dc_iscale
-      frac = @dc_texturemid + (@dc_yl - @centery) * fracstep
-      src = @dc_source
-      cm = @dc_colormap
-      slen = src.bytesize
-      limit = Defs::SCREENWIDTH * Defs::SCREENHEIGHT
-      cml = cm.bytesize
-      while count >= 0 && dest < limit
-        if slen.positive?
-          idx = (frac >> Defs::FRACBITS) & 127
-          pix = src.getbyte(idx % slen)
-          val = pix < cml ? cm.getbyte(pix) : pix
-          @fb.setbyte(dest, val)
-          @fb.setbyte(dest + 1, val) if wide && dest + 1 < limit
-        end
-        dest += Defs::SCREENWIDTH
-        frac = Compat.as_i32(frac + fracstep)
-        count -= 1
-      end
+      put_column(@dc_x, @dc_yl, @dc_yh, @dc_texturemid, @dc_iscale, @dc_source, @dc_colormap)
     end
 
     def render_masked_seg_range(ds, x1, x2)
@@ -846,63 +936,127 @@ module Doom
       @dc_texturemid = basemid
     end
 
+    # R_DrawPlanes: piso e teto por faixas horizontais (R_MakeSpans + R_MapPlane).
     def draw_planes
       @visplanes.each do |pl|
         next if pl.minx > pl.maxx
 
         if pl.picnum == @res.skyflatnum
-          @dc_iscale = 9 * Defs::FRACUNIT / 10
-          @dc_colormap = @res.colormap(0)
-          @dc_texturemid = 100 * Defs::FRACUNIT
-          (pl.minx..pl.maxx).each do |x|
-            yl = pl.top[x]
-            yh = pl.bottom[x]
-            next unless yl <= yh && yl < 0xFF
-
-            ang = Compat.ushr(Compat.as_u32(@viewangle + @xtoviewangle[x]), ANGLETOSKYSHIFT)
-            @dc_x = x
-            @dc_yl = yl
-            @dc_yh = yh
-            @dc_source = @res.get_column(@res.skytexture, ang)
-            draw_column
-          end
+          draw_sky(pl)
           next
         end
-        light = ((pl.lightlevel >> 4) + @extralight).clamp(0, Defs::LIGHTLEVELS - 1)
-        planezlight = @zlight[light]
-        flat = @res.flat_pixels(pl.picnum)
         planeheight = Compat.abs_fixed(pl.height - @viewz)
         next if planeheight.zero?
 
-        x0 = [0, pl.minx].max
-        x1 = [@viewwidth - 1, pl.maxx].min
-        (x0..x1).each do |x|
-          t1 = pl.top[x]
-          b1 = pl.bottom[x]
-          next if t1 > b1 || t1 == 0xFF
+        light = ((pl.lightlevel >> 4) + @extralight).clamp(0, Defs::LIGHTLEVELS - 1)
+        make_spans(pl, planeheight, @zlight[light], @res.lit_flats(pl.picnum))
+      end
+    end
 
-          y1 = [b1, @viewheight - 1].min
-          (t1..y1).each do |y|
-            distance = Compat.fixed_mul(planeheight, @yslope[y])
-            length = Compat.fixed_mul(distance, @distscale[x])
-            ang = Compat.ushr(Compat.as_u32(@viewangle + @xtoviewangle[x]), Defs::ANGLETOFINESHIFT) & Defs::FINEMASK
-            ds_xfrac = @viewx + Compat.fixed_mul(Tables.finesine[(ang + Defs::FINEANGLES / 4) & Defs::FINEMASK], length)
-            ds_yfrac = -@viewy - Compat.fixed_mul(Tables.finesine[ang], length)
-            index = Compat.ushr(distance, Defs::LIGHTZSHIFT)
-            index = Defs::MAXLIGHTZ - 1 if index > Defs::MAXLIGHTZ - 1
-            cm = @fixedcolormap || @res.colormap(planezlight[index])
-            spot = ((ds_xfrac >> 16) & 63) | ((ds_yfrac >> 10) & 0x0FC0)
-            raw = spot < flat.bytesize ? flat.getbyte(spot) : 0
-            pix = raw < cm.bytesize ? cm.getbyte(raw) : raw
-            if @detailshift == 1
-              xx = x << 1
-              off = @ylookup[y] + @columnofs[xx]
-              @fb.setbyte(off, pix)
-              @fb.setbyte(off + 1, pix)
-            else
-              @fb.setbyte(@ylookup[y] + @columnofs[x], pix)
-            end
-          end
+    def draw_sky(pl)
+      step = 9 * Defs::FRACUNIT / 10
+      cm = @res.colormap(0)
+      x = pl.minx
+      while x <= pl.maxx
+        yl = pl.top[x]
+        yh = pl.bottom[x]
+        if yl <= yh && yl < 0xFF
+          ang = Compat.as_u32(@viewangle + @xtoviewangle[x]) >> ANGLETOSKYSHIFT
+          put_column(x, yl, yh, 100 * Defs::FRACUNIT, step, @res.get_column(@res.skytexture, ang), cm)
+        end
+        x += 1
+      end
+    end
+
+    def make_spans(pl, planeheight, zlight, lit)
+      top = pl.top
+      bottom = pl.bottom
+      spanstart = @spanstart
+      stop = pl.maxx + 1
+      x = pl.minx
+      t1 = 0xFF
+      b1 = 0
+      while x <= stop
+        # Uma coluna alem da ultima fecha as faixas abertas.
+        if x < stop
+          t2 = top[x]
+          b2 = bottom[x]
+        else
+          t2 = 0xFF
+          b2 = 0
+        end
+        next_t = t2
+        next_b = b2
+        while t1 < t2 && t1 <= b1
+          map_plane(t1, spanstart[t1], x - 1, planeheight, zlight, lit)
+          t1 += 1
+        end
+        while b1 > b2 && b1 >= t1
+          map_plane(b1, spanstart[b1], x - 1, planeheight, zlight, lit)
+          b1 -= 1
+        end
+        while t2 < t1 && t2 <= b2
+          spanstart[t2] = x
+          t2 += 1
+        end
+        while b2 > b1 && b2 >= t2
+          spanstart[b2] = x
+          b2 -= 1
+        end
+        t1 = next_t
+        b1 = next_b
+        x += 1
+      end
+    end
+
+    # R_MapPlane + R_DrawSpan: a conta cara e feita uma vez por faixa.
+    def map_plane(y, x1, x2, planeheight, zlight, lit)
+      return if y >= @viewheight
+
+      if @cachedheight[y] == planeheight
+        distance = @cacheddistance[y]
+        xstep = @cachedxstep[y]
+        ystep = @cachedystep[y]
+      else
+        @cachedheight[y] = planeheight
+        distance = @cacheddistance[y] = Compat.fixed_mul(planeheight, @yslope[y])
+        xstep = @cachedxstep[y] = Compat.fixed_mul(distance, @basexscale)
+        ystep = @cachedystep[y] = Compat.fixed_mul(distance, @baseyscale)
+      end
+      length = Compat.fixed_mul(distance, @distscale[x1])
+      ang = (Compat.as_u32(@viewangle + @xtoviewangle[x1]) >> Defs::ANGLETOFINESHIFT) & Defs::FINEMASK
+      sine = Tables.finesine
+      u = (@viewx + Compat.fixed_mul(sine[(ang + Defs::FINEANGLES / 4) & Defs::FINEMASK], length)) & 0x3FFFFF
+      v = (-@viewy - Compat.fixed_mul(sine[ang], length)) & 0x3FFFFF
+      level = @fixedlevel
+      if level.nil?
+        index = distance >> Defs::LIGHTZSHIFT
+        index = Defs::MAXLIGHTZ - 1 if index >= Defs::MAXLIGHTZ
+        level = zlight[index]
+      end
+      # O flat ja iluminado fica guardado: uma leitura por pixel em vez de duas.
+      flat = lit[level] || @res.light_flat(lit, level)
+      fb = @fb
+      count = x2 - x1 + 1
+      if @detailshift.zero?
+        dest = @ylookup[y] + @columnofs[x1]
+        while count.positive?
+          fb.setbyte(dest, flat.getbyte(((u >> 16) & 63) | ((v >> 10) & 0x0FC0)))
+          dest += 1
+          u += xstep
+          v += ystep
+          count -= 1
+        end
+      else
+        dest = @ylookup[y] + @columnofs[x1 << 1]
+        while count.positive?
+          val = flat.getbyte(((u >> 16) & 63) | ((v >> 10) & 0x0FC0))
+          fb.setbyte(dest, val)
+          fb.setbyte(dest + 1, val)
+          dest += 2
+          u += xstep
+          v += ystep
+          count -= 1
         end
       end
     end

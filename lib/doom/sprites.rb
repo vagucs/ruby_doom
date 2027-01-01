@@ -133,14 +133,19 @@ module Doom
       world.mobjs.each do |mo|
         next if mo.sprite.nil? || mo.sprite.empty? || mo.player || (mo.flags & Defs::MF_NOSECTOR) != 0
 
-        item = project(renderer, mo)
+        # R_AddSprites: so os setores que o BSP visitou neste quadro.
+        sector = (mo.subsector || world.point_in_subsector(mo.x, mo.y)).sector
+        next if sector.nil? || sector.validcount != world.validcount
+
+        item = project(renderer, mo, sector.lightlevel)
         vis << item if item
       end
-      vis.sort_by! { |spr| spr[:scale] }
+      order = 0
+      vis.sort_by! { |spr| [spr[:scale], order += 1] }
       vis.each { |spr| paint(renderer, fb, spr) }
     end
 
-    def project(renderer, mo)
+    def project(renderer, mo, lightlevel)
       tr_x = Compat.as_i32(mo.x - renderer.viewx)
       tr_y = Compat.as_i32(mo.y - renderer.viewy)
       gxt = Compat.fixed_mul(tr_x, renderer.viewcos)
@@ -175,11 +180,25 @@ module Doom
       vis_x2 = [x2, renderer.viewwidth - 1].min
       startfrac += xiscale * (vis_x1 - x1) if vis_x1 > x1
       {
-        mo: mo, patch: patch, w: w, scale: xscale << renderer.detailshift,
+        mo: mo, lightlevel: lightlevel, patch: patch, w: w, scale: xscale << renderer.detailshift,
         gx: mo.x, gy: mo.y, gz: mo.z, gzt: mo.z + top * Defs::FRACUNIT,
         texturemid: mo.z + top * Defs::FRACUNIT - renderer.viewz,
         x1: vis_x1, x2: vis_x2, xiscale: xiscale, startfrac: startfrac
       }
+    end
+
+    # Fixo / aceso / scalelight[setor][escala], como em R_ProjectSprite.
+    def sprite_colormap(renderer, spr)
+      return renderer.fixedcolormap if renderer.fixedcolormap
+
+      mo = spr[:mo]
+      light = spr[:lightlevel]
+      return renderer.res.colormap(0) if light.nil? || (mo && (mo.frame & Info::FF_FULLBRIGHT) != 0)
+
+      light = ((light >> 4) + renderer.extralight).clamp(0, Defs::LIGHTLEVELS - 1)
+      index = Defs::MAXLIGHTSCALE - 1
+      index = [index, Compat.ushr(spr[:scale], Defs::LIGHTSCALESHIFT)].min if mo
+      renderer.res.colormap(renderer.scalelight[light][index])
     end
 
     def patch_size(patch)
@@ -266,8 +285,11 @@ module Doom
       colofs = patch.byteslice(8, patch_w * 4).unpack("L<#{patch_w}")
       mo = spr[:mo]
       fuzz = mo && (mo.flags & Defs::MF_SHADOW) != 0
-      cm = fuzz ? renderer.res.colormap(6) : (renderer.fixedcolormap || renderer.res.colormap(0))
+      cm = fuzz ? renderer.res.colormap(6) : sprite_colormap(renderer, spr)
       frac = spr[:startfrac]
+      ylookup = renderer.ylookup
+      columnofs = renderer.columnofs
+      wide = renderer.detailshift != 0
       spr[:x1].upto(spr[:x2]) do |x|
         col = frac >> Defs::FRACBITS
         if col >= 0 && col < patch_w
@@ -293,18 +315,22 @@ module Doom
             if yl <= yh
               texfrac = Compat.fixed_mul((yl << Defs::FRACBITS) - topscreen, y_iscale)
               texfrac = 0 if texfrac.negative?
-              yl.upto(yh) do |y|
-                if fuzz
-                  fuzz_pixel(renderer, fb, x, y, cm)
-                else
+              if fuzz
+                yl.upto(yh) { |y| fuzz_pixel(renderer, fb, x, y, cm) }
+              else
+                count = yh - yl + 1
+                dest = ylookup[yl] + columnofs[wide ? x << 1 : x]
+                while count.positive?
                   idx = texfrac >> Defs::FRACBITS
-                  if idx >= 0 && idx < length
-                    pix = patch.getbyte(source + idx).to_i
-                    val = pix < cm.bytesize ? cm.getbyte(pix) : pix
-                    plot(renderer, fb, x, y, val)
-                  end
+                  break if idx >= length
+
+                  val = cm.getbyte(patch.getbyte(source + idx))
+                  fb.setbyte(dest, val)
+                  fb.setbyte(dest + 1, val) if wide
+                  dest += Defs::SCREENWIDTH
+                  texfrac += y_iscale
+                  count -= 1
                 end
-                texfrac += y_iscale
               end
             end
             column += length + 4
@@ -339,8 +365,11 @@ module Doom
       return if player.nil? || player.mo.nil?
 
       sx, sy = weapon_xy(player, leveltime)
-      draw_psprite(renderer, fb, Actors.weapon_patch(player), sx, sy)
-      draw_psprite(renderer, fb, player.psprite_flash, sx, sy)
+      mo = player.mo
+      sector = mo.subsector&.sector
+      draw_psprite(renderer, fb, Actors.weapon_patch(player), sx, sy, sector&.lightlevel)
+      # O clarao do tiro e sempre aceso.
+      draw_psprite(renderer, fb, player.psprite_flash, sx, sy, nil)
     end
 
     def weapon_xy(player, leveltime)
@@ -352,12 +381,11 @@ module Doom
       angle = (128 * leveltime) & Defs::FINEMASK
       sx = Defs::FRACUNIT + Compat.fixed_mul(bob, Tables.finesine[(angle + Defs::FINEANGLES / 4) % Tables.finesine.length])
       angle &= Defs::FINEANGLES / 2 - 1
-      sy = Actors::WEAPONTOP + Compat.fixed_mul(bob, Tables.finesine[angle])
-      player.psprite_sy = sy
-      [sx, sy]
+      # Nao grava psprite_sy: quem manda na altura da arma e o tic, nao o desenho.
+      [sx, Actors::WEAPONTOP + Compat.fixed_mul(bob, Tables.finesine[angle])]
     end
 
-    def draw_psprite(renderer, fb, name, sx, sy)
+    def draw_psprite(renderer, fb, name, sx, sy, lightlevel)
       return if name.nil? || name.length < 5
 
       frame = name.getbyte(4) - 'A'.ord
@@ -387,7 +415,7 @@ module Doom
         renderer, fb,
         {
           patch: patch, w: w, scale: scale << renderer.detailshift, texturemid: texturemid,
-          x1: vis_x1, x2: vis_x2, xiscale: iscale, startfrac: startfrac, mo: nil
+          x1: vis_x1, x2: vis_x2, xiscale: iscale, startfrac: startfrac, mo: nil, lightlevel: lightlevel
         },
         clip_walls: false
       )

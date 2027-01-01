@@ -60,8 +60,9 @@ module Doom
         return (a ^ b).negative? ? as_i32(-0x80000000) : 0x7FFFFFFF
       end
 
-      # ≡ compat.py:54-60 div_trunc: truncation toward zero (Ruby / truncates).
-      as_i32((a << 16) / b)
+      # ≡ compat.py:54-60 div_trunc: truncation toward zero (Ruby / floors, so divide the magnitudes).
+      quo = (abs_a << 16) / abs_b
+      as_i32((a ^ b).negative? ? -quo : quo)
     end
 
     def abs_fixed(n)

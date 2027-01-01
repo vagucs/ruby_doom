@@ -184,6 +184,11 @@ module Doom
     def update
       return unless @playing && @looping
 
+      # Cada consulta ao MCI custa alguns milissegundos: duas por segundo bastam.
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      return if @polled && now - @polled < 0.5
+
+      @polled = now
       mci('play doommus from 0') if mci_text('status doommus mode').downcase == 'stopped'
     end
 

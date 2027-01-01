@@ -29,6 +29,8 @@ module Doom
   end
 
   class Resources
+    BLANK_COLUMN = ("\0" * 128).b.freeze
+
     attr_reader :skytexture, :skyflatnum, :textures, :wad, :sprites
 
     def initialize(wad)
@@ -42,12 +44,17 @@ module Doom
       @skytexture = 0
       @skyflatnum = 0
       @sprites = {}
+      @maps = []
+      @columns = []
+      @posts = []
+      @flats = {}
     end
 
     def init
       init_textures
       init_flats
       @colormaps = @wad.cache_lump_name('COLORMAP')
+      @maps = Array.new(33) { |i| @colormaps.byteslice(i * 256, 256).freeze }
       @skyflatnum = flat_num_for_name('F_SKY1')
       @skytexture = texture_num_for_name('SKY1')
       @sprites = Sprites.build(@wad)
@@ -56,7 +63,7 @@ module Doom
     def colormap(level)
       level = 0 if level.negative?
       level = 32 if level > 32
-      @colormaps.byteslice(level * 256, 256)
+      @maps[level]
     end
 
     def flat_num_for_name(name)
@@ -90,6 +97,10 @@ module Doom
 
       tex = @textures[texnum]
       col &= tex.widthmask
+      (@posts[texnum] ||= [])[col] ||= build_posts(tex, col)
+    end
+
+    def build_posts(tex, col)
       lump = tex.col_lump[col]
       posts = []
       if lump >= 0
@@ -113,11 +124,16 @@ module Doom
       posts
     end
 
+    # As paredes pedem as mesmas colunas todo quadro: cada uma e montada uma vez.
     def get_column(texnum, col)
       tex = @textures[texnum]
-      return ("\0" * 128).b if tex.nil? || tex.width <= 0
+      return BLANK_COLUMN if tex.nil? || tex.width <= 0
 
       col &= tex.widthmask
+      (@columns[texnum] ||= [])[col] ||= build_column(tex, col)
+    end
+
+    def build_column(tex, col)
       lump = tex.col_lump[col]
       if lump >= 0
         pdata = @wad.cache_lump_num(lump)
@@ -133,6 +149,16 @@ module Doom
       return data.byteslice(0, 4096) if data.bytesize >= 4096
 
       data + ("\0" * (4096 - data.bytesize)).b
+    end
+
+    # Flats ja iluminados, por nivel do COLORMAP.
+    def lit_flats(flatnum)
+      @flats[flat_lump(flatnum)] ||= { source: flat_pixels(flatnum) }
+    end
+
+    def light_flat(lit, level)
+      cm = colormap(level)
+      lit[level] = lit[:source].bytes.map { |pix| cm.getbyte(pix) }.pack('C*')
     end
 
     private
