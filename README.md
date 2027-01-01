@@ -81,7 +81,7 @@ run.bat -iwad ..\DOOM1.WAD
 
 `-iwad` chooses the file. A bare path ending in `.wad` also works. `-warp` skips the title and opens the map. `-fps` draws the frames per second in the upper right. F11 toggles that counter. The search starts at `DOOMWADDIR` or `DOOMWADPATH`, then this folder and the folders above it. `lib/SDL2.dll` is the 64-bit library the `ffi` gem loads.
 
-Measured on this machine, the same scene runs at **40 FPS** with YJIT and **17 FPS** without it. `run.bat` starts Ruby with `--yjit`.
+`run.bat` starts Ruby with `--yjit`, which makes drawing much faster.
 
 ---
 
@@ -112,23 +112,3 @@ Measured on this machine, the same scene runs at **40 FPS** with YJIT and **17 F
 
 1. **[python_doom](https://github.com/vagucs/python_doom)** — Python + pygame
 2. **[rudy_doom](https://github.com/vagucs/rudy_doom)** — Ruby 3.4 + SDL2 (this tree)
-
----
-
-## Donate
-
-### GitHub Sponsors
-
-[github.com/sponsors/vagucs](https://github.com/sponsors/vagucs)
-
-### Ethereum
-
-`0x1b64038A2b1DB73ABd0068d8B9B0d1dC5a90C5F1`
-
-![Ethereum QR Code](docs/qr-ethereum.png)
-
-### PIX
-
-Key: `vagucs@bol.com.br`
-
-![PIX QR Code](docs/qr-pix.png)
