@@ -108,6 +108,31 @@ run.bat -iwad ..\DOOM1.WAD
 
 ---
 
+## Performance
+
+Average FPS measured in January 2027 on a Ryzen 7 5700X with an RTX 4070: the whole `demo1` of the shareware IWAD, windowed, without sound or vsync, drawing one frame per tic.
+
+| # | Port | Average FPS |
+|---|---|---|
+| 1 | Java (`java_doom`) | 1199 |
+| 2 | Node (`node_doom`) | 771 |
+| 3 | Julia (`julia_doom`) | 540 |
+| 4 | Lazarus (`lazarus_doom`) | 468 |
+| 5 | Lua (LuaJIT) (`lua_doom`) | 121 |
+| 6 | **Ruby (YJIT)** (`ruby_doom`) | **121** |
+| 7 | Python (`python_doom`) | 92 |
+| 8 | COBOL (`cobol_doom`) | 48 |
+| 9 | Perl (`perl_doom`) | 43 |
+| 10 | PHP (`php_doom`) | 35 |
+| 11 | Delphi (`delphi_doom`) | 35 (locked) |
+| 12 | Harbour (`harbour_doom`) | 29 |
+| 13 | Lua 5.4 (`lua_doom`) | 23 |
+| 14 | R (`r_doom`) | 7 |
+
+In normal play the simulation targets 35 tics per second, whatever the FPS. Some ports needed a temporary change to draw every tic. R was measured over the first 1500 of the 5026 tics only. Delphi was not part of the measurement: it is locked at 35 FPS.
+
+---
+
 ## Lineage
 
 1. **[python_doom](https://github.com/vagucs/python_doom)** — Python + pygame

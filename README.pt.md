@@ -108,6 +108,31 @@ O `run.bat` abre o Ruby com `--yjit`, que deixa o desenho bem mais rápido.
 
 ---
 
+## Desempenho
+
+FPS médio medido em janeiro de 2027 em um Ryzen 7 5700X com RTX 4070: o `demo1` do IWAD shareware inteiro, em janela, sem som e sem esperar o monitor, com um quadro desenhado a cada tic.
+
+| # | Port | FPS médio |
+|---|---|---|
+| 1 | Java (`java_doom`) | 1199 |
+| 2 | Node (`node_doom`) | 771 |
+| 3 | Julia (`julia_doom`) | 540 |
+| 4 | Lazarus (`lazarus_doom`) | 468 |
+| 5 | Lua (LuaJIT) (`lua_doom`) | 121 |
+| 6 | **Ruby (YJIT)** (`ruby_doom`) | **121** |
+| 7 | Python (`python_doom`) | 92 |
+| 8 | COBOL (`cobol_doom`) | 48 |
+| 9 | Perl (`perl_doom`) | 43 |
+| 10 | PHP (`php_doom`) | 35 |
+| 11 | Delphi (`delphi_doom`) | 35 (travado) |
+| 12 | Harbour (`harbour_doom`) | 29 |
+| 13 | Lua 5.4 (`lua_doom`) | 23 |
+| 14 | R (`r_doom`) | 7 |
+
+Jogando, o alvo da simulação é de 35 tics por segundo, qualquer que seja o FPS. Alguns ports precisaram de um ajuste temporário para desenhar todo tic. O R foi medido só nos primeiros 1500 dos 5026 tics. O Delphi não entrou na medição: ele é travado em 35 FPS.
+
+---
+
 ## Linhagem
 
 1. **[python_doom](https://github.com/vagucs/python_doom)** — Python + pygame
