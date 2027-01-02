@@ -582,6 +582,7 @@ module Doom
     fps_start = 0
     fps_total = 0
     fps_avg = 0
+    fps_level = false
     fps_font = {}
     start_level = lambda do |skill, episode, mapn, carry = nil, playback = false|
       puts "entrando no E#{episode}M#{mapn}"
@@ -985,6 +986,10 @@ module Doom
         video.set_palette(pal.byteslice(index * 768, 768))
       end
       if fps_on
+        # A media recomeca quando uma fase comeca a ser desenhada.
+        in_level = mode == :level && !wipe.active
+        fps_frames = fps_total = fps_stamp = 0 if in_level && !fps_level
+        fps_level = in_level
         fps_start = fps_stamp = video.ticks if fps_stamp.zero?
         fps_frames += 1
         gone = (video.ticks - fps_stamp) & 0xFFFFFFFF
