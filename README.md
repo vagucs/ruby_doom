@@ -114,20 +114,20 @@ Average FPS measured in January 2027 on a Ryzen 7 5700X with an RTX 4070: the wh
 
 | # | Port | Average FPS |
 |---|---|---|
-| 1 | Java (`java_doom`) | 1199 |
+| 1 | Java (`java_doom`) | 1343 |
 | 2 | Node (`node_doom`) | 771 |
-| 3 | Lazarus (`lazarus_doom`) | 563 |
-| 4 | Julia (`julia_doom`) | 540 |
-| 5 | Lua (LuaJIT) (`lua_doom`) | 349 |
+| 3 | Julia (`julia_doom`) | 540 |
+| 4 | Lazarus (`lazarus_doom`) | 405 |
+| 5 | Lua (LuaJIT) (`lua_doom`) | 355 |
 | 6 | **Ruby (YJIT)** (`ruby_doom`) | **121** |
-| 7 | Lua 5.4 (`lua_doom`) | 118 |
-| 8 | Python (`python_doom`) | 92 |
+| 7 | Lua 5.4 (`lua_doom`) | 119 |
+| 8 | Python (`python_doom`) | 93 |
 | 9 | COBOL (`cobol_doom`) | 51 |
 | 10 | Perl (`perl_doom`) | 43 |
-| 11 | Harbour (`harbour_doom`) | 38 |
-| 12 | PHP (`php_doom`) | 38 |
+| 11 | Harbour (`harbour_doom`) | 39 |
+| 12 | PHP (`php_doom`) | 39 |
 | 13 | Delphi (`delphi_doom`) | 35 (locked) |
-| 14 | R (`r_doom`) | 22 |
+| 14 | R (`r_doom`) | 23 |
 
 In normal play the simulation targets 35 tics per second, whatever the FPS. Some ports needed a temporary change to draw every tic. Delphi was not part of the measurement: it is locked at 35 FPS.
 
