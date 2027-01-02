@@ -110,26 +110,26 @@ O `run.bat` abre o Ruby com `--yjit`, que deixa o desenho bem mais rápido.
 
 ## Desempenho
 
-FPS médio medido em janeiro de 2027 em um Ryzen 7 5700X com RTX 4070: o `demo1` do IWAD shareware inteiro, em janela, sem som e sem esperar o monitor, com um quadro desenhado a cada tic.
+Ranking dos ports do mais rápido ao mais lento. Os números mudam de um PC para outro; o que vale é a ordem.
 
 | # | Port | FPS médio |
 |---|---|---|
-| 1 | Java (`java_doom`) | 1343 |
-| 2 | Node (`node_doom`) | 771 |
-| 3 | Julia (`julia_doom`) | 540 |
-| 4 | Lazarus (`lazarus_doom`) | 405 |
-| 5 | Lua (LuaJIT) (`lua_doom`) | 355 |
-| 6 | **Ruby (YJIT)** (`ruby_doom`) | **121** |
-| 7 | Lua 5.4 (`lua_doom`) | 119 |
-| 8 | Python (`python_doom`) | 93 |
-| 9 | COBOL (`cobol_doom`) | 51 |
-| 10 | Perl (`perl_doom`) | 43 |
-| 11 | Harbour (`harbour_doom`) | 39 |
-| 12 | PHP (`php_doom`) | 39 |
+| 1 | Julia (`julia_doom`) | 1643 |
+| 2 | Java (`java_doom`) | 1410 |
+| 3 | Node (`node_doom`) | 817 |
+| 4 | Lazarus (`lazarus_doom`) | 480 |
+| 5 | Lua (LuaJIT) (`lua_doom`) | 383 |
+| 6 | Lua 5.4 (`lua_doom`) | 122 |
+| 7 | **Ruby (YJIT)** (`ruby_doom`) | **100** |
+| 8 | Python (`python_doom`) | 95 |
+| 9 | COBOL (`cobol_doom`) | 52 |
+| 10 | Perl (`perl_doom`) | 48 |
+| 11 | Harbour (`harbour_doom`) | 42 |
+| 12 | PHP (`php_doom`) | 38 |
 | 13 | Delphi (`delphi_doom`) | 35 (travado) |
 | 14 | R (`r_doom`) | 23 |
 
-Jogando, o alvo da simulação é de 35 tics por segundo, qualquer que seja o FPS. Alguns ports precisaram de um ajuste temporário para desenhar todo tic. O Delphi não entrou na medição: ele é travado em 35 FPS.
+O Julia passa alguns segundos compilando o código ao abrir, antes de chegar a essa velocidade. O Delphi é travado em 35 FPS.
 
 ---
 
